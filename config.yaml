@@ -5,15 +5,16 @@
 # Everything here is PAPER money. No real orders are ever placed.
 # ---------------------------------------------------------------------------
 
-starting_cash: 10000          # default dollars per bot (override per bot below, with --cash, or from the dashboard)
+starting_cash: 1000           # default dollars per bot: matches your live accounts and recent backtests
+                              # (override per bot below, with --cash, or from the dashboard)
 benchmark: SPY                # buy-and-hold comparison line on the dashboard
 
 # Recurring contributions ("free cash" added on a schedule, like part of a paycheck).
 # Deposits are NOT counted as gains: returns are time-weighted, and the SPY benchmark
 # "buys" with every contribution too. New cash is invested into the core ETFs at the next check.
 contributions:
-  amount: 0                   # dollars per period; 0 = off. e.g. 300
-  frequency: monthly          # monthly | biweekly | weekly
+  amount: 150                 # your ~10% of each paycheck; 0 = off
+  frequency: biweekly         # monthly | biweekly | weekly
   day: 1                      # day of month for monthly (1-28 recommended)
 
 # Bots run side by side on the same data with the same starting cash,
@@ -21,21 +22,21 @@ contributions:
 bots:
   - name: rules               # pure algorithm, no AI
     use_ai: false
-    # starting_cash: 10000    # optional per-bot override
+    # starting_cash: 1000     # optional per-bot override
   - name: ai                  # same algorithm, every trade reviewed by the LLM
     use_ai: true
-    # starting_cash: 10000
-    # model: qwen3.5:9b       # optional: this bot's own reviewer model (default: ai.model below)
-  # Want to A/B test models? Add another AI bot with a different model, e.g.:
-  # - name: ai-gemma
+    # starting_cash: 1000
+    # model: qwen3:8b         # optional: this bot's own reviewer model (default: ai.model below)
+  # Want to A/B test models in the same run? Add another AI bot with a different model, e.g.:
+  # - name: ai-qwen3
   #   use_ai: true
-  #   model: gemma4:12b
+  #   model: qwen3:8b
 
 # How the account is split. Buckets are targets as a fraction of equity.
 buckets:
   core: 0.60                  # "safe bets": broad ETFs, bonds, T-bills
   tactical: 0.25              # trend-following single stocks
-  options: 0.10               # defined-risk long calls/puts only
+  options: 0.10               # defined-risk long calls/puts only (stays in cash below options.min_account)
   # whatever is left (here 5%) stays as cash
 
 core:
@@ -49,7 +50,7 @@ core:
 tactical:
   watchlist: [AAPL, MSFT, NVDA, AMZN, GOOGL, META, AMD, AVGO, COST, JPM, LLY, XOM]
   max_positions: 5
-  max_position_pct: 0.06      # of total equity
+  max_position_pct: 0.06      # of total equity (~$60 per stock at $1,000; fractional shares make that work)
   trailing_stop: 0.10         # sell if price falls 10% from its high since entry
   min_momentum_3m: 0.03       # needs at least +3% over ~63 trading days
   # Trend-break exit: sell when the price closes below its 50-day average. Selling on the very
@@ -60,8 +61,9 @@ tactical:
 
 options:
   enabled: true               # false = never open options (existing ones still exit normally)
-  min_account: 0              # only open options when the account is worth at least this much ($)
-                              # e.g. 5000. Below it, the options slice just stays in cash.
+  min_account: 3000           # only open options once an account is worth $3,000+. At $1,000 the per-trade
+                              # cap is ~$30, one contract at a time, and the $0.65 fees eat the edge, so the
+                              # 10% slice stays in cash. With $150 every 2 weeks you pass $3,000 in ~8 months.
   watchlist: [SPY, QQQ, AMD, PLTR, SOFI, F, INTC, RKLB, MU, IWM]
   max_positions: 3
   max_premium_pct: 0.03       # max $ at risk per contract trade, as fraction of equity
@@ -90,6 +92,18 @@ risk:                         # hard limits. The AI cannot override these.
   option_fee_per_contract: 0.65
   fractional_shares: true
 
+data:
+  # Where research news and earnings dates come from. Yahoo (yfinance) is always used; Finnhub is added
+  # when it has a key (free at finnhub.io, 60 calls/min). Put the key in config.local.yaml, not here:
+  #   data:
+  #     finnhub:
+  #       api_key: YOUR_KEY
+  # Check it with `python -m trader news`. No key = Yahoo only, same as before.
+  finnhub:
+    enabled: true             # false = ignore Finnhub even if a key is set
+    news: true                # company + market news, merged with Yahoo's (duplicates dropped)
+    earnings: true            # earnings dates (and before/after the bell) for research and the options earnings rule
+
 compute:
   # The machines that run the AI models. Add them from the dashboard (Tools -> Compute servers) or
   # `python -m trader compute add NAME http://IP:11500` - they're saved in runs/settings.json, so this
@@ -97,21 +111,19 @@ compute:
   # Ollama: requests and answers are signed with Ed25519 keys, trusted on first use (TOFU).
   # Live checks use the ACTIVE server; switch it from the dashboard, no restart needed.
   fallback: true              # if the chosen server is unreachable, use another one that has the same model
-  servers: []
-  # servers:                  # optional: pre-list servers here instead (paired on first contact)
-  #   - name: macbook
-  #     url: http://192.168.1.217:11500
-  #     note: M1 MacBook Pro, 16 GB
-  #   - name: local-ollama     # kind: ollama = a bare Ollama URL, NO authentication (same machine only)
-  #     kind: ollama
-  #     url: http://127.0.0.1:11434
+  servers: []                 # yours (macbook) is saved from the dashboard
+  # prefer:                   # optional: send a kind of work to a specific server first
+  #   research: macbook       # research | review | plans (also settable in Tools -> Compute servers)
 
 ai:
-  model: qwen3:8b             # research, plans, and any AI bot without its own model.
-                              # Recommended on a 16GB M1: qwen3.5:9b (run `ollama pull qwen3.5:9b` first)
+  model: qwen3.5:9b           # default for research, plans, backtests and any AI bot without its own model.
+                              # The live account's model is set separately (Tools -> AI model).
+                              # On the Mac, qwen3.5 can't do constrained JSON, so the schema goes in the
+                              # prompt and every reply is checked; qwen3:8b supports both.
   temperature: 0.0            # 0 = same inputs give the same answer (reproducible, auditable)
   seed: 42                    # fixed seed, also for reproducibility
-  min_confidence: 0.0         # approvals with confidence below this are treated as rejects (0 = off, e.g. 0.75)
+  min_confidence: 0.0         # stock approvals below this count as rejects (0 = off). Check the confidence
+                              # column in Analysis before setting one; options have their own bar above.
   log_prompts: true           # save the exact prompt + raw response of every trade review (reviews table / export)
   timeout_s: 180              # seconds of model SILENCE before giving up (responses stream, so slow is fine)
   deadline_s: 600             # cap on a whole review/plan call
@@ -126,8 +138,8 @@ dashboard:
   host: 0.0.0.0               # listen on the network...
   port: 8050
   workers: 2                  # separate web processes; the bots/AI always run in their own processes
-  allow: []                   # ...but only answer these (plus localhost). Put your reverse proxy's IP
-                              # in config.local.yaml (see config.local.example.yaml), not here.
+  allow: []                   # ...but only answer these (plus localhost). Yours (lectern, 192.168.1.168)
+                              # lives in config.local.yaml on cobweb, which overrides this.
 
 research:
   # Before the AI reviews trades, it researches: headlines, news search, earnings dates, analyst
@@ -139,20 +151,27 @@ research:
   max_tool_calls_update: 3
   focus_max_tickers: 8        # holdings + most active watchlist names (fewer = faster)
   news_lookback_days: 7
-  num_ctx: 16384              # context window for research (8B model on 16GB: fine)
+  num_ctx: 16384              # context window for research (9B model on a 16 GB M1: fine)
   notes_batch: 4              # opinions are written this many tickers at a time (smaller = never times out)
   read_timeout_s: 180         # fail only if the model goes completely silent this long
   call_deadline_s: 600        # cap on any single model call
   total_deadline_s: 1200      # cap on the whole research step (then trading goes ahead without it)
 
 backtest:
-  start: "2023-01-01"
-  end: "2025-12-31"
+  start: "2026-01-01"         # default dates for the backtest form: your 2026 year-to-date test
+  end: "2026-11-27"
   decide_every_days: 5        # run the strategy weekly (keeps LLM backtests tractable)
   risk_free_rate: 0.04
-  options: true               # false = no options trading in backtests (simulated option prices are rough)
+  options: false              # off by default: simulated option prices are rough (tick "Trade options" to include)
   exit_rules: current         # current = the tactical settings above; classic = original exit rules
                               # (sell on the first close below the 50-day avg, no re-entry cool-down)
+
+jobs:
+  max_minutes:                # hard time limit per job type; a stalled job is stopped and its log says why
+    live: 40                  # each scheduled check (research + reviews + plans on the Mac)
+    research: 30              # Research -> Refresh now
+    preview: 45
+    # backtests and replays have no limit
 
 live:
   # Checks per trading day, America/New_York time. Each check marks positions to

@@ -216,6 +216,21 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
+**News sources.** Headlines come from Yahoo and, if you add a free [Finnhub](https://finnhub.io) key,
+from Finnhub too (company news, market news, and a proper earnings calendar with before/after-the-bell
+timing). Duplicates are dropped and the two take turns, so each lookup gets a mix; every headline is
+tagged with the feed it came through. The model is told not to flip a stance on one headline from one
+source. If one feed is down the other still works. Add the key to `config.local.yaml`:
+
+```yaml
+data:
+  finnhub:
+    api_key: YOUR_KEY
+```
+
+then `python -m trader news` shows what each source returns. Earnings dates (research and the options
+"avoid earnings" rule) use Finnhub first and Yahoo as the fallback.
+
 The **Research** tab shows the market view, every ticker's stance timeline (changes of mind outlined),
 the reasons and sources, the grades, and a trail of exactly what it looked up. The terminal prints the
 lookups and every change of mind.
@@ -530,6 +545,7 @@ trader/
   options.py           contracts, Black-Scholes, backtest + live option markets
   strategy.py          the algorithm (proposals only)
   llm.py               trade reviewer, prompt, JSON schema, anonymizer
+  finnhub.py           Finnhub news + earnings calendar (optional second source, rate-limited)
   compute.py           compute nodes: pairing + key pinning, signed calls, fallback, model lists, status
   risk.py              hard limits
   broker.py            Portfolio, Broker interface, PaperBroker

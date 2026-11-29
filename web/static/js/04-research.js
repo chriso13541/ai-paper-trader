@@ -64,6 +64,8 @@ async function renderResearch() {
       ${pv.length ? `<ul>${pv.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : `<div class="muted" style="font-size:12.5px;margin:6px 0">No preview saved for this lookup (older run).</div>`}</details>`;
   };
   const pctS = v => v == null ? "–" : pct(v, 1);
+  // one headline: date · publisher · title, with a small tag for the feed it came through (Yahoo / Finnhub)
+  const headLi = x => `<li>${esc(x.published || "")} ${x.publisher ? "· " + esc(x.publisher) + " · " : ""}${esc(x.title)}${x.via ? ` <span class="via via-${esc(x.via.toLowerCase())}">${esc(x.via)}</span>` : ""}</li>`;
   const packetHTML = pk => {
     if (!pk) return "";
     const mk = pk.market || {};
@@ -72,11 +74,11 @@ async function renderResearch() {
     const tk = Object.entries(pk.tickers || {}).map(([t, d]) => {
       const p = d.price || {}, h = d.headlines || [];
       return `<div class="tk"><b>${esc(t)}</b> <span class="muted">${p.price != null ? money(p.price) : esc(p.error || "")} · 1d ${pctS(p.ret_1d)} · 5d ${pctS(p.ret_5d)} · 1m ${pctS(p.ret_1m)}${p.rsi14 != null ? ` · RSI ${p.rsi14}` : ""}${d.earnings?.next_earnings ? ` · earnings ${esc(d.earnings.next_earnings)}` : ""}</span>
-        ${h.length ? `<ul>${h.map(x => `<li>${esc(x.published || "")} ${x.publisher ? "· " + esc(x.publisher) + " · " : ""}${esc(x.title)}</li>`).join("")}</ul>` : `<div class="loss" style="font-size:12.5px">no headlines in the lookback window</div>`}</div>`;
+        ${h.length ? `<ul>${h.map(headLi).join("")}</ul>` : `<div class="loss" style="font-size:12.5px">no headlines in the lookback window</div>`}</div>`;
     }).join("");
     return `<details class="pk"><summary>What it was handed up front (baseline packet)</summary>
       <div class="muted" style="font-size:13px;margin-top:6px">${esc(idx)}${vix != null ? ` · VIX ${vix}` : ""} · ${(mk.headlines || []).length} market headlines</div>
-      ${(mk.headlines || []).length ? `<ul>${mk.headlines.slice(0, 6).map(x => `<li>${esc(x.title)}</li>`).join("")}</ul>` : ""}${tk}</details>`;
+      ${(mk.headlines || []).length ? `<ul>${mk.headlines.slice(0, 8).map(headLi).join("")}</ul>` : ""}${tk}</details>`;
   };
   $("#trail").innerHTML = R.runs.slice(0, 12).map((r, i) => `<div style="padding:10px 0;border-bottom:1px solid var(--grid)">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b style="font-size:14px">${esc(r.date)} · ${esc(r.check_label || "")}</b>

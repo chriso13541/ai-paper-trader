@@ -106,45 +106,64 @@ class MarketData:
 
 
 def recent_news(symbol: str, limit: int = 3) -> list[str]:
-    """Latest headlines from yfinance (live mode only). Never raises."""
+    """Latest headlines from Yahoo and, with a key, Finnhub (live mode only), each tagged with its
+    source. Used by the AI review when no research notes are available. Never raises."""
+    from . import finnhub
+    groups = []
     try:
         import yfinance as yf
 
-        items = yf.Ticker(symbol).news or []
         heads = []
-        for it in items[:limit]:
+        for it in (yf.Ticker(symbol).news or [])[:limit + 2]:
             c = it.get("content", it)
             title = c.get("title")
             if title:
                 pub = c.get("pubDate") or c.get("providerPublishTime") or ""
-                heads.append(f"{title} ({str(pub)[:10]})" if pub else title)
-        return heads
+                heads.append({"title": title, "published": str(pub)[:10] if pub else None, "via": "Yahoo"})
+        groups.append(heads)
     except Exception as e:  # network hiccups shouldn't kill a run
-        log.debug("news fetch failed for %s: %s", symbol, e)
-        return []
+        log.debug("yahoo news fetch failed for %s: %s", symbol, e)
+    if finnhub.enabled("news"):
+        try:
+            groups.append(finnhub.company_news(symbol, 7, limit + 2))
+        except Exception as e:
+            log.debug("finnhub news fetch failed for %s: %s", symbol, e)
+    out = []
+    for a in finnhub.merge(*groups, limit=limit):
+        day = (a.get("published") or "")[:10]
+        out.append(f"{a['title']} ({day}, {a['via']})" if day else f"{a['title']} ({a['via']})")
+    return out
 
 
 _EARN: dict = {}
 
 
 def next_earnings(symbol: str) -> dt.date | None:
-    """Next earnings date from Yahoo (live mode only; there's no history for backtests). Cached per
-    symbol for the day. None if unknown, an ETF, or Yahoo didn't answer."""
+    """Next earnings date: Finnhub's calendar first (with a key), then Yahoo. Live mode only (there's
+    no history for backtests). Cached per symbol for the day. None if unknown, an ETF, or neither answered."""
     key = (symbol, dt.date.today())
     if key in _EARN:
         return _EARN[key]
+    from . import finnhub
     nxt = None
-    try:
-        import yfinance as yf
-        cal = yf.Ticker(symbol).calendar or {}
-        today = today_et()
-        for d in cal.get("Earnings Date") or []:
-            d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
-            if d >= today:
-                nxt = d
-                break
-    except Exception as e:
-        log.debug("earnings lookup failed for %s: %s", symbol, e)
+    today = today_et()
+    if finnhub.enabled("earnings"):
+        try:
+            e = finnhub.earnings(symbol, today)
+            nxt = e["date"] if e else None
+        except Exception as e:
+            log.debug("finnhub earnings lookup failed for %s: %s", symbol, e)
+    if nxt is None:
+        try:
+            import yfinance as yf
+            cal = yf.Ticker(symbol).calendar or {}
+            for d in cal.get("Earnings Date") or []:
+                d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
+                if d >= today:
+                    nxt = d
+                    break
+        except Exception as e:
+            log.debug("yahoo earnings lookup failed for %s: %s", symbol, e)
     _EARN[key] = nxt
     return nxt
 

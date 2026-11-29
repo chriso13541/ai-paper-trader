@@ -6,6 +6,10 @@ dashboard:
   allow:
     - 192.168.1.10            # your Caddy / reverse proxy box (plus localhost, always allowed)
 
+# data:
+#   finnhub:
+#     api_key: YOUR_FINNHUB_KEY   # free at finnhub.io; adds a second news source and better earnings dates
+
 # starting_cash: 1000
 # contributions: {amount: 300, frequency: monthly, day: 1}
 

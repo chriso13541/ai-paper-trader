@@ -419,6 +419,10 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
 .pk > summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
 .pk .tk { margin-top: 8px; font-size: 13.5px; }
 .pk .tk b { font-variant-numeric: tabular-nums; }
+/* which feed a headline came through: neutral pill, text ink (identity is in the word, not the color) */
+.via { display: inline-block; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 11px; line-height: 16px; color: var(--text-2); background: var(--surface-2); vertical-align: 1px; }
+.via-finnhub { border-color: var(--brand); color: var(--brand-strong); background: var(--brand-tint); }
 @media (max-width: 640px) {
   .op .row1 { grid-template-columns: auto auto 1fr; }
   .op .row1 .sum { grid-column: 1 / -1; }

@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 
-from .. import compute
+from .. import compute, finnhub
 from ..config import load_config
 from .common import (  # noqa: F401
     ET,
@@ -215,6 +215,7 @@ def main(argv=None):
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     cfg = load_config(args.config)
     compute.configure(cfg)
+    finnhub.configure(cfg)
     {"check": cmd_check, "backtest": cmd_backtest, "live": cmd_live, "preview": cmd_preview, "export": cmd_export,
      "contribution": cmd_contribution, "forward": cmd_forward, "models": cmd_models, "model": cmd_model,
      "replay": cmd_replay, "news": cmd_news, "research": cmd_research, "compute": cmd_compute, "scheduler": cmd_scheduler,

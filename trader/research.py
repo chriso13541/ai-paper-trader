@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from . import compute
+from . import compute, finnhub
 from .llm import sampling
 
 log = logging.getLogger(__name__)
@@ -53,13 +53,38 @@ class Sources:
         return yf
 
     # -- tools ---------------------------------------------------------------
+    # News comes from Yahoo and, with a key, Finnhub. Each article says where it came from ("via"),
+    # duplicates are dropped, and the two sources take turns so neither crowds the other out.
+    # One source failing is fine; the lookup only fails if every source does.
+    def _from_sources(self, key: str, fetchers: list, limit: int) -> dict:
+        groups, used, errors = [], {}, []
+        for name, fn in fetchers:
+            try:
+                arts = fn()
+                groups.append(arts)
+                used[name] = len(arts)
+            except Exception as e:
+                errors.append(f"{name}: {type(e).__name__}: {str(e)[:120]}")
+                used[name] = "failed"
+        if not groups:
+            raise RuntimeError("; ".join(errors) or "no news source available")
+        out = {key: None, "articles": finnhub.merge(*groups, limit=limit), "sources": used}
+        if errors:
+            out["source_errors"] = errors
+        return out
+
     def get_news(self, ticker: str, limit: int = 6) -> dict:
         ticker = ticker.upper()
         limit = max(1, min(int(limit or 6), 10))
 
         def f():
-            items = self._yf().Ticker(ticker).get_news(count=limit + 4) or []
-            return {"ticker": ticker, "articles": _articles(items, self.lookback)[:limit]}
+            fetchers = [("Yahoo", lambda: _articles(self._yf().Ticker(ticker).get_news(count=limit + 4) or [],
+                                                    self.lookback))]
+            if finnhub.enabled("news"):
+                fetchers.append(("Finnhub", lambda: finnhub.company_news(ticker, self.lookback, limit + 4)))
+            out = self._from_sources("ticker", fetchers, limit)
+            out["ticker"] = ticker
+            return out
         return self._c(("news", ticker, limit), f)
 
     def search_news(self, query: str, limit: int = 6) -> dict:
@@ -67,28 +92,70 @@ class Sources:
         limit = max(1, min(int(limit or 6), 10))
 
         def f():
-            s = self._yf().Search(query, max_results=1, news_count=limit + 4, raise_errors=False)
-            return {"query": query, "articles": _articles(s.news or [], self.lookback)[:limit]}
+            def yahoo():
+                s = self._yf().Search(query, max_results=1, news_count=limit + 4, raise_errors=False)
+                return _articles(s.news or [], self.lookback)
+            fetchers = [("Yahoo", yahoo)]
+            if finnhub.enabled("news"):   # Finnhub has no search: filter its market news by the query's words
+                fetchers.append(("Finnhub", lambda: finnhub.matching(finnhub.market_news(self.lookback, 50), query)))
+            out = self._from_sources("query", fetchers, limit)
+            out["query"] = query
+            return out
         return self._c(("search", query.lower(), limit), f)
 
+    def market_headlines(self, limit: int = 8) -> dict:
+        def f():
+            def yahoo():
+                s = self._yf().Search("stock market today", max_results=1, news_count=limit + 4, raise_errors=False)
+                return _articles(s.news or [], self.lookback)
+            fetchers = [("Yahoo", yahoo)]
+            if finnhub.enabled("news"):
+                fetchers.append(("Finnhub", lambda: finnhub.market_news(self.lookback, limit + 4)))
+            out = self._from_sources("query", fetchers, limit)
+            out["query"] = "market headlines"
+            return out
+        return self._c(("market_headlines", limit), f)
+
     def get_earnings(self, ticker: str) -> dict:
+        """Finnhub's earnings calendar first (more reliable dates, plus before/after the bell);
+        Yahoo for the estimates and when Finnhub has no key or doesn't answer."""
         ticker = ticker.upper()
 
         def f():
-            cal = self._yf().Ticker(ticker).calendar or {}
-            dates = cal.get("Earnings Date") or []
-            nxt = None
             today = _day(self.as_of)
-            for d in dates:
-                d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
-                if d >= today:
-                    nxt = d
-                    break
-            out = {"ticker": ticker, "next_earnings": nxt.isoformat() if nxt else None,
-                   "days_until": (nxt - today).days if nxt else None}
-            for k in ("Earnings Average", "Revenue Average", "Ex-Dividend Date"):
-                if cal.get(k) is not None:
-                    out[k.lower().replace(" ", "_")] = str(cal[k])
+            out = {"ticker": ticker, "next_earnings": None, "days_until": None}
+            fh_err = None
+            if finnhub.enabled("earnings"):
+                try:
+                    e = finnhub.earnings(ticker, today)
+                    out["earnings_source"] = "Finnhub"
+                    if e:
+                        out["next_earnings"] = e["date"].isoformat()
+                        out["days_until"] = (e["date"] - today).days
+                        if e.get("hour"):
+                            out["timing"] = {"bmo": "before the open", "amc": "after the close",
+                                             "dmh": "during market hours"}.get(e["hour"], e["hour"])
+                        if e.get("eps_estimate") is not None:
+                            out["eps_estimate"] = e["eps_estimate"]
+                except Exception as e:
+                    fh_err = f"Finnhub: {str(e)[:120]}"
+            try:
+                cal = self._yf().Ticker(ticker).calendar or {}
+                if not out["next_earnings"]:      # Finnhub had none scheduled (or no key): Yahoo's estimate
+                    for d in cal.get("Earnings Date") or []:
+                        d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
+                        if d >= today:
+                            out.update(next_earnings=d.isoformat(), days_until=(d - today).days,
+                                       earnings_source="Yahoo")
+                            break
+                for k in ("Earnings Average", "Revenue Average", "Ex-Dividend Date"):
+                    if cal.get(k) is not None:
+                        out[k.lower().replace(" ", "_")] = str(cal[k])
+            except Exception as e:
+                if out.get("earnings_source") != "Finnhub" and not out["next_earnings"]:
+                    raise RuntimeError("; ".join(filter(None, [fh_err, f"Yahoo: {type(e).__name__}: {str(e)[:120]}"])))
+            if fh_err:
+                out["source_errors"] = [fh_err]
             return out
         return self._c(("earn", ticker), f)
 
@@ -146,7 +213,7 @@ class Sources:
                                  "change_5d": round(float(h.iloc[-1] - h.iloc[-6]), 2) if len(h) > 6 else None}
                 except Exception as e:
                     out[name] = {"error": str(e)[:80]}
-            out["headlines"] = self.search_news("stock market today", 6).get("articles", [])
+            out["headlines"] = self.market_headlines(8).get("articles", [])
             return out
         return self._c(("market",), f)
 
@@ -180,7 +247,8 @@ def _articles(items, lookback_days: int) -> list[dict]:
                     "publisher": prov.get("displayName") if isinstance(prov, dict) else c.get("publisher"),
                     "published": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else None,
                     "summary": (c.get("summary") or c.get("description") or "")[:280] or None,
-                    "url": url})
+                    "url": url, "via": "Yahoo", "_ts": ts or 0})
+    out.sort(key=lambda a: -a["_ts"])
     return out
 
 
@@ -224,7 +292,10 @@ summary, key points, risks, and the next catalyst if any. You are shown your PRE
 ticker: set changed_from_last=true only if the stance changed, and explain why in change_reason
 (what new information moved you). It's fine, and often right, to keep an opinion.
 Conviction is how strongly the evidence supports the stance (be calibrated: most should be 0.3-0.7).
-Cite sources by headline title in "sources". Also give an overall market stance (risk_on / neutral /
+Cite sources by headline title in "sources".
+Headlines come from more than one news source (the "via" field). Don't flip a stance because of a single
+headline from one source: flip when it's corroborated (another source reports it, or the price move agrees).
+Otherwise mention it in key_points or risks and keep the stance. Also give an overall market stance (risk_on / neutral /
 risk_off) with the main themes.
 Be brief: summary 1-2 sentences, at most 3 key points and 2 risks, each a short phrase."""
 
@@ -284,7 +355,8 @@ def _preview(result: dict) -> list[str]:
     if result.get("error"):
         return [f"error: {result['error']}"[:200]]
     if "articles" in result:
-        return [f"{a.get('published') or '?'} · {a.get('publisher') or ''} · {a['title']}"[:200] for a in result["articles"][:6]] \
+        return [f"{a.get('published') or '?'} · {a.get('publisher') or ''}{' via ' + a['via'] if a.get('via') else ''} · {a['title']}"[:200]
+                for a in result["articles"][:6]] \
             or ["no articles in the lookback window"]
     if "actions" in result:
         return [f"{a.get('date')} {a.get('firm')}: {a.get('action')} {a.get('from') or ''}→{a.get('to') or ''}"[:200]
@@ -296,12 +368,12 @@ def _preview(result: dict) -> list[str]:
 def baseline_packet(src: Sources, tickers: list[str]) -> dict:
     pk = {"market": src.get_market_overview(), "tickers": {}}
     for t in tickers:
-        news = src.get_news(t, 3)
+        news = src.get_news(t, 4)
         pk["tickers"][t] = {
             "price": {k: v for k, v in src.get_price_stats(t).items()
                       if k in ("price", "ret_1d", "ret_5d", "ret_1m", "ret_3m", "rsi14", "pct_from_52w_high", "error")},
             "earnings": {k: v for k, v in src.get_earnings(t).items() if k in ("next_earnings", "days_until")},
-            "headlines": [{k: a[k] for k in ("title", "publisher", "published") if a.get(k)}
+            "headlines": [{k: a[k] for k in ("title", "publisher", "published", "via") if a.get(k)}
                           for a in news.get("articles", [])],
         }
     return pk

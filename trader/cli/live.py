@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from .. import compute
+from .. import compute, finnhub
 from ..broker import Portfolio
 from ..config import all_symbols, RUNS_DIR
 from ..data import MarketData
@@ -28,6 +28,14 @@ def cmd_check(cfg, args):
     except Exception as e:
         ok = False
         print(f"[fail] yfinance: {e}")
+    if finnhub.api_key():
+        try:
+            n = len(finnhub.company_news(cfg["benchmark"], 7, 50))
+            print(f"[ok] finnhub: {finnhub.status()} ({n} {cfg['benchmark']} articles this week)")
+        except Exception as e:
+            print(f"[warn] finnhub: {e} (research falls back to Yahoo alone)")
+    else:
+        print(f"[info] finnhub: {finnhub.status()}; news comes from Yahoo only")
     live_model = DB(LIVE_DB).get_meta("model") if LIVE_DB.exists() else None
     model = live_model or cfg["ai"]["model"]
     active = compute.active_name(cfg)
@@ -289,7 +297,8 @@ def cmd_news(cfg, args):
     from ..research import Sources
     tickers = [t.upper() for t in (args.tickers or [cfg["benchmark"], cfg["tactical"]["watchlist"][0]])]
     look = int(cfg.get("research", {}).get("news_lookback_days", 7))
-    print(f"yfinance {yf.__version__}, news lookback {look} days, tickers: {', '.join(tickers)}\n")
+    print(f"yfinance {yf.__version__}, news lookback {look} days, tickers: {', '.join(tickers)}")
+    print(f"finnhub: {finnhub.status()}\n")
     try:
         md = MarketData.from_yfinance(sorted(set(tickers) | {cfg["benchmark"]}),
                                       start=str(dt.date.today() - dt.timedelta(days=30)), live=True)
@@ -311,18 +320,23 @@ def cmd_news(cfg, args):
         arts = r.get("articles", [])
         working += bool(arts)
         tag = "ok" if arts else "FAIL"
-        print(f"[{tag:<4}] news {t}: {len(arts)} usable ({raw_txt[:160]})"
+        per = ", ".join(f"{k} {v}" for k, v in (r.get("sources") or {}).items())
+        print(f"[{tag:<4}] news {t}: {len(arts)} usable" + (f" (merged from {per})" if per else "") + f"  [{raw_txt[:120]}]"
               + (f"  {r['error'][:120]}" if r.get("error") and "error" not in raw_txt else ""))
-        for a in arts[:2]:
-            print(f"         {a.get('published') or '?':<16} {a['title'][:90]}")
+        for err in r.get("source_errors") or []:
+            print(f"         {err[:150]}")
+        for a in arts[:4]:
+            print(f"         {a.get('published') or '?':<16} {(a.get('via') or ''):<8} {a['title'][:84]}")
         if raw and not arts:
             print("         Yahoo returned items but none were usable: all older than the lookback, or a new format")
-    s2 = src.search_news("stock market today")
+    s2 = src.market_headlines()
+    per = ", ".join(f"{k} {v}" for k, v in (s2.get("sources") or {}).items())
     print(f"[{'ok' if s2.get('articles') else 'FAIL':<4}] market headlines: {len(s2.get('articles', []))}"
-          + (f"  {s2['error']}" if s2.get("error") else ""))
+          + (f" (from {per})" if per else "") + (f"  {s2['error']}" if s2.get("error") else ""))
     e = src.get_earnings(tickers[-1])
     print(f"[{'FAIL' if e.get('error') else 'ok':<4}] earnings {tickers[-1]}: "
-          + (e.get("error") or f"next {e.get('next_earnings')}"))
+          + (e.get("error") or f"next {e.get('next_earnings')}"
+             + (f" {e['timing']}" if e.get("timing") else "") + f" (from {e.get('earnings_source') or 'nobody'})"))
     a = src.get_analyst_actions(tickers[-1])
     print(f"[{'FAIL' if a.get('error') else 'ok':<4}] analyst actions {tickers[-1]}: "
           + (a.get("error") or f"{len(a.get('actions', []))} in 30 days"))
