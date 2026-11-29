@@ -129,7 +129,16 @@ async function renderNewsSources() {
   let u;
   try { u = await api("/api/finnhub/usage", 1); } catch { el.innerHTML = `<div class="muted">Couldn't load usage.</div>`; return; }
   const lim = u.plan_limit_reported || u.plan_limit;
-  const yahoo = `<div class="src-row"><span class="nm">Yahoo</span><span class="ds">Always on: headlines, news search, analyst actions, earnings fallback. No key, no published limit.</span></div>`;
+  // describe the setup as it actually is: Finnhub main + Yahoo fallback, take turns, or Yahoo alone
+  const yDesc = !u.key_set || !u.news_on
+    ? "Main news source: ticker headlines, news search, market headlines. Also analyst upgrades/downgrades" + (u.earnings_on && u.key_set ? "." : " and earnings dates.")
+    : u.primary
+      ? "Fallback: only asked when Finnhub fails or has too few articles. Still used for analyst upgrades/downgrades, and to top up news searches (Finnhub has no search)."
+      : "Shares the news with Finnhub, taking turns. Also analyst upgrades/downgrades.";
+  const yahoo = `<div class="src-row"><span class="nm">Yahoo</span><span class="ds">${yDesc} No key, no published limit.</span></div>`;
+  const fDesc = !u.news_on ? "Earnings dates only (news turned off in config)."
+    : u.primary ? "Main news source: company news, market headlines" + (u.earnings_on ? ", earnings dates." : ".")
+    : "Shares the news with Yahoo, taking turns" + (u.earnings_on ? "; earnings dates." : ".");
   if (!u.key_set) {
     el.innerHTML = yahoo + `<div class="src-row"><span class="nm">Finnhub</span><span class="ds">Off: no key. Add it to <code>config.local.yaml</code>
       under <code>data: finnhub: api_key:</code> for a second news source and better earnings dates (free plan: ${lim} calls a minute).</span></div>`;
@@ -139,7 +148,7 @@ async function renderNewsSources() {
   const w = Math.min(100, u.last_minute / lim * 100), cap = Math.min(100, u.our_limit / lim * 100);
   const icon = {ok: "✓", near: "!", over: "✕", idle: "·", unknown: "?"}[u.verdict] || "·";
   const word = {ok: "Within the free plan", near: "Close to the limit", over: "Went over the limit", idle: "No calls yet", unknown: "Unknown"}[u.verdict] || "";
-  el.innerHTML = yahoo + `<div class="src-row"><span class="nm">Finnhub</span><span class="ds">${esc(u.status)}</span>
+  el.innerHTML = `<div class="src-row"><span class="nm">Finnhub</span><span class="ds">${fDesc}</span>
     <div class="meter" role="img" aria-label="${u.last_minute} of ${lim} calls in the last minute">
       <div class="track"><div class="fill" style="width:${w}%"></div><div class="cap" style="left:calc(${cap}% - 1px)" title="the bot pauses at ${u.our_limit} a minute"></div></div>
       <div class="lbl"><span>${u.last_minute} calls in the last minute</span><span>plan limit ${lim}/min · bot pauses at ${u.our_limit}</span></div></div>
@@ -148,7 +157,7 @@ async function renderNewsSources() {
       <div><b>${u.today}</b><span>calls today</span></div>
       <div><b>${u.last_7_days}</b><span>last 7 days</span></div>
       <div><b class="${u.rate_limited_today ? "loss" : ""}">${u.rate_limited_today}</b><span>refused (over limit) today</span></div></div>
-    <div class="verdict ${esc(u.verdict)}"><span class="ic">${icon}</span><span><b>${word}.</b> ${esc(u.message || "")}</span></div></div>`;
+    <div class="verdict ${esc(u.verdict)}"><span class="ic">${icon}</span><span><b>${word}.</b> ${esc(u.message || "")}</span></div></div>` + yahoo;
   $("#fh-when").textContent = u.last_call ? `last call ${u.last_call.slice(5, 16)}` : "";
 }
 setInterval(() => { if (S.tab === "research" && !document.hidden) renderNewsSources(); }, 15000);

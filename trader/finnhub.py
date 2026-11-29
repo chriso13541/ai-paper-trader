@@ -181,7 +181,9 @@ def _throttle_memory(limit: int):
 def usage() -> dict:
     """What the dashboard shows: calls in the last minute vs the plan, busiest minute today, today's
     total, rate-limit errors, and a plain verdict. Never raises."""
-    out = {"key_set": bool(api_key()), "status": status(), "plan_limit": plan_limit(), "our_limit": per_minute(),
+    out = {"key_set": bool(api_key()), "status": status(), "primary": enabled("news") and primary(),
+           "news_on": enabled("news"), "earnings_on": enabled("earnings"),
+           "plan_limit": plan_limit(), "our_limit": per_minute(),
            "last_minute": 0, "busiest_minute_today": 0, "busiest_minute_at": None, "today": 0, "last_7_days": 0,
            "rate_limited_today": 0, "errors_today": 0, "last_call": None, "remaining": None, "by_endpoint_today": {}}
     path = _usage_path()
