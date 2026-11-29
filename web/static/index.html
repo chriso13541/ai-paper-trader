@@ -408,6 +408,25 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
 .trail span { font: 12px ui-monospace, Menlo, monospace; background: var(--surface-2); border: 1px solid var(--border);
               border-radius: 6px; padding: 2px 7px; }
 .trail span.bad { color: var(--loss); border-style: dashed; }
+.rs-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.rs-row input { flex: 1; min-width: 200px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font-size: 14px; }
+#rs-status:not(:empty) { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13.5px; }
+.spin { width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--brand); border-radius: 50%;
+  animation: spin .8s linear infinite; display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.lk { margin-top: 6px; }
+.lk > summary { list-style: none; cursor: pointer; display: inline-flex; gap: 6px; align-items: center;
+  font: 12px ui-monospace, Menlo, monospace; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; }
+.lk > summary::-webkit-details-marker { display: none; }
+.lk > summary .n { color: var(--text-2); font-family: inherit; }
+.lk.bad > summary { color: var(--loss); border-style: dashed; }
+.lk ul, .pk ul { margin: 6px 0 4px; padding-left: 18px; font-size: 13px; color: var(--text-2); display: grid; gap: 3px; }
+.pk { margin-top: 10px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.pk > summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
+.pk .tk { margin-top: 8px; font-size: 13.5px; }
+.pk .tk b { font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) {
   .op .row1 { grid-template-columns: auto auto 1fr; }
   .op .row1 .sum { grid-column: 1 / -1; }
@@ -637,6 +656,18 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
     <!-- ============================================================ RESEARCH -->
     <section data-panel="research" class="hide">
       <div style="display:grid;gap:18px">
+        <div class="card" id="rsrefresh"><div class="hd"><h2>Refresh research</h2><span class="muted" id="rs-last" style="font-size:13px"></span></div>
+          <div class="bd">
+            <p class="muted" style="margin:0 0 12px;font-size:13.5px">Runs the AI's research right now, with the same news sources, model and prompts as a live check, but <b>no trading</b>.
+              Use it to see what the model can find and how it reads it. It's saved to the live account as <b>Manual refresh</b>. Same as <code>python -m trader research</code>.</p>
+            <div class="rs-row">
+              <div class="seg" id="rs-depth" role="group" aria-label="Depth"><button data-d="deep" aria-pressed="true">Deep</button><button data-d="quick" aria-pressed="false">Quick</button></div>
+              <input type="text" id="rs-tickers" placeholder="Tickers (optional), e.g. NVDA, AAPL" aria-label="Tickers to research" autocomplete="off" spellcheck="false">
+              <button class="btn primary" id="rs-go">Refresh now</button>
+            </div>
+            <div class="muted" style="font-size:12.5px;margin-top:6px">Deep: up to 8 lookups (like the 10:00 check). Quick: up to 3 (like midday). Blank tickers = the usual focus list: holdings plus the strongest movers.</div>
+            <div id="rs-status"></div>
+          </div></div>
         <div class="card"><div class="hd"><h2>Market view</h2><span class="muted" id="mkt-when" style="font-size:13px"></span></div>
           <div class="bd" id="mkt"></div></div>
         <div class="card"><div class="hd"><h2>AI opinions</h2>
@@ -880,7 +911,7 @@ const store = (k, v) => { try { if (v === undefined) return localStorage.getItem
 const SERIES = ["--series-1", "--series-2", "--series-3", "--series-4"];
 const SLEEVES = [["core", "Core (safe)", "--series-1"], ["tactical", "Tactical stocks", "--series-2"],
                  ["options", "Options", "--series-3"], ["cash", "Cash", "--neutral"]];
-const PAGE_API_VERSION = 12;   // must match trader/__init__.py API_VERSION
+const PAGE_API_VERSION = 13;   // must match trader/__init__.py API_VERSION
 async function api(p, tries = 3) {
   for (let i = 0; ; i++) {
     let r;
@@ -1501,15 +1532,37 @@ async function renderResearch() {
   // trail
   const label = t => ({get_news: "news", search_news: "search", get_earnings: "earnings", get_analyst_actions: "analysts", get_price_stats: "price"}[t.tool] || t.tool) +
     " " + Object.values(t.args || {}).map(v => typeof v === "string" && v.includes(" ") ? `"${v}"` : v).join(" ");
-  $("#trail").innerHTML = R.runs.slice(0, 12).map(r => `<div style="padding:10px 0;border-bottom:1px solid var(--grid)">
+  const lk = t => {
+    const pv = t.preview || [];
+    return `<details class="lk ${t.ok ? "" : "bad"}"><summary>${esc(label(t))} <span class="n">${t.ok ? (t.items != null ? `· ${t.items}` : "") : "· failed"}</span></summary>
+      ${pv.length ? `<ul>${pv.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : `<div class="muted" style="font-size:12.5px;margin:6px 0">No preview saved for this lookup (older run).</div>`}</details>`;
+  };
+  const pctS = v => v == null ? "–" : pct(v, 1);
+  const packetHTML = pk => {
+    if (!pk) return "";
+    const mk = pk.market || {};
+    const idx = ["S&P 500", "Nasdaq-100", "Russell 2000"].filter(n => mk[n]).map(n => `${n} ${pctS(mk[n].ret_5d)} 5d`).join(" · ");
+    const vix = mk["VIX (fear gauge)"]?.level;
+    const tk = Object.entries(pk.tickers || {}).map(([t, d]) => {
+      const p = d.price || {}, h = d.headlines || [];
+      return `<div class="tk"><b>${esc(t)}</b> <span class="muted">${p.price != null ? money(p.price) : esc(p.error || "")} · 1d ${pctS(p.ret_1d)} · 5d ${pctS(p.ret_5d)} · 1m ${pctS(p.ret_1m)}${p.rsi14 != null ? ` · RSI ${p.rsi14}` : ""}${d.earnings?.next_earnings ? ` · earnings ${esc(d.earnings.next_earnings)}` : ""}</span>
+        ${h.length ? `<ul>${h.map(x => `<li>${esc(x.published || "")} ${x.publisher ? "· " + esc(x.publisher) + " · " : ""}${esc(x.title)}</li>`).join("")}</ul>` : `<div class="loss" style="font-size:12.5px">no headlines in the lookback window</div>`}</div>`;
+    }).join("");
+    return `<details class="pk"><summary>What it was handed up front (baseline packet)</summary>
+      <div class="muted" style="font-size:13px;margin-top:6px">${esc(idx)}${vix != null ? ` · VIX ${vix}` : ""} · ${(mk.headlines || []).length} market headlines</div>
+      ${(mk.headlines || []).length ? `<ul>${mk.headlines.slice(0, 6).map(x => `<li>${esc(x.title)}</li>`).join("")}</ul>` : ""}${tk}</details>`;
+  };
+  $("#trail").innerHTML = R.runs.slice(0, 12).map((r, i) => `<div style="padding:10px 0;border-bottom:1px solid var(--grid)">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b style="font-size:14px">${esc(r.date)} · ${esc(r.check_label || "")}</b>
-        <span class="muted" style="font-size:12.5px">${r.tool_calls || 0} lookups · ${r.latency_s ?? "–"}s</span></div>
+        <span class="muted" style="font-size:12.5px">${r.tool_calls || 0} lookups · ${r.latency_s ?? "–"}s${r.model ? " · " + esc(r.model) : ""}</span></div>
       ${r.error ? `<div class="${r.n_opinions ? "muted" : "loss"}" style="font-size:13px">${r.n_opinions ? `Partial (${r.n_opinions} opinions written)` : "Failed"}:
         ${esc(r.error.replace(/ReadTimeout[^;]*/g, "the model went silent for too long (read timeout)"))}</div>` : ""}
-      <div class="trail">${(r.trail || []).map(t => `<span class="${t.ok ? "" : "bad"}" title="${t.items != null ? t.items + " results" : ""}">${esc(label(t))}</span>`).join("") ||
-        `<span class="muted" style="border:0;background:none;padding:0">baseline packet only (no extra lookups)</span>`}</div>
-      <div class="muted" style="font-size:12.5px;margin-top:5px">Focus: ${esc((r.tickers || []).join(", "))}</div></div>`).join("") ||
-    `<div class="empty">No research runs yet.</div>`;
+      <div>${(r.trail || []).map(lk).join(" ") || `<span class="muted" style="font-size:13px">Baseline packet only (no extra lookups).</span>`}</div>
+      <div class="muted" style="font-size:12.5px;margin-top:5px">Focus: ${esc((r.tickers || []).join(", "))}</div>
+      ${i === 0 ? packetHTML(r.packet) : ""}</div>`).join("") ||
+    `<div class="empty">No research runs yet. Use Refresh research above.</div>`;
+  const lastRun = R.runs[0];
+  $("#rs-last").textContent = lastRun ? `last run ${lastRun.date} · ${lastRun.check_label || ""}` : "";
 }
 function renderOpinions() {
   if (!R) return;
@@ -1924,6 +1977,7 @@ async function pollStatus() {
   $("#runpill").classList.toggle("hide", n === 0);
   $("#runcount").innerHTML = `${n}<span class="long"> running</span>`;
   renderStatus(st, running, btRunning, jobs.filter(j => !j.running).slice(0, 8));
+  renderResearchRefresh();
   // a job just finished: refresh the run list so new previews/backtests appear
   const now = new Set(running.map(j => j.id));
   if ([...lastRunning].some(id => !now.has(id))) { const cur = S.run; await loadRuns(); loadReplays(); if (cur && S.runs.some(r => r.name === cur)) { S.run = cur; $("#run").value = cur; } }
@@ -2006,6 +2060,46 @@ document.addEventListener("click", async e => {
   }
 });
 $("#runpill").onclick = () => { switchTab("tools"); setToolsGroup("overview"); };
+
+// ---------------------------------------------------------------- research refresh
+let RS_DEPTH = "deep", RS_LAST = null;
+$("#rs-depth").addEventListener("click", e => { const b = e.target.closest("button[data-d]"); if (!b) return;
+  RS_DEPTH = b.dataset.d; $$("#rs-depth button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); });
+$("#rs-go").onclick = async () => {
+  const btn = $("#rs-go"); btn.disabled = true;
+  const r = await fetch("/api/research", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({deep: RS_DEPTH === "deep", tickers: $("#rs-tickers").value.trim() || null})});
+  const j = await r.json(); btn.disabled = false;
+  if (!r.ok) { $("#rs-status").innerHTML = `<span class="loss">${esc(j.detail?.[0]?.msg || j.detail)}</span>`; return; }
+  RS_LAST = j.job.id; pollStatus();
+};
+function renderResearchRefresh() {
+  const el = $("#rs-status"); if (!el) return;
+  const j = (S.jobs || []).find(x => x.kind === "research");
+  if (!j) { el.innerHTML = ""; return; }
+  const logBtn = `<button class="btn sm" data-log="${esc(j.id)}" data-title="${esc(j.label)}">${j.running ? "Live log" : "Full log"}</button>`;
+  if (j.running) {
+    const last = [...j.log].reverse().find(l => l.trim() && !/^INFO/.test(l)) || "starting…";
+    el.innerHTML = `<span class="spin" aria-hidden="true"></span><b>Researching…</b><span class="muted">${ago(j.elapsed_s)} · ${esc(last.trim().slice(0, 110))}</span>${logBtn}`;
+    $("#rs-go").disabled = true;
+  } else {
+    $("#rs-go").disabled = false;
+    const ok = j.state === "done";
+    const fail = [...j.log].reverse().find(l => /failed|error|No compute/i.test(l));
+    el.innerHTML = `<span class="state ${j.state}">${j.state}</span><span>${esc(j.label)} · took ${ago(j.elapsed_s)}</span>
+      ${!ok && fail ? `<span class="loss">${esc(fail.trim().slice(0, 140))}</span>` : ""}${logBtn}
+      ${ok && S.run !== "live" ? `<button class="btn sm primary" data-view-research="1">Show it (live account)</button>` : ""}`;
+  }
+  // a refresh just finished: reload the research view
+  if (RS_LAST === j.id && !j.running) {
+    RS_LAST = null;
+    if (S.run === "live" && S.tab === "research") renderResearch();
+  }
+}
+document.addEventListener("click", async e => {
+  if (!e.target.closest("[data-view-research]")) return;
+  await loadRuns(); S.run = "live"; store("run", "live"); $("#run").value = "live"; await loadRun(); switchTab("research");
+});
 
 // ---------------------------------------------------------------- tools sub-sections
 function setToolsGroup(g) {

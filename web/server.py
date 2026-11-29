@@ -355,9 +355,11 @@ def research(run: str, history: int = 20):
         return {"runs": [], "opinions": [], "market": []}
     runs = _rows(con, "SELECT r.*, (SELECT COUNT(*) FROM opinions o WHERE o.run_id = r.id AND o.ticker != '_MARKET') AS n_opinions "
                       "FROM research_runs r ORDER BY r.id DESC LIMIT 40")
-    for r in runs:
+    for i, r in enumerate(runs):
         for k in ("tickers", "trail", "market"):
             r[k] = json.loads(r[k] or "null")
+        pk = r.pop("packet", None)
+        r["packet"] = json.loads(pk) if (pk and i == 0) else None      # only the newest run's packet: it's big
     ops = _rows(con, "SELECT id, run_id, date, ticker, stance, conviction, summary, changed, json, ref_price, fwd_5d, fwd_20d "
                      "FROM opinions ORDER BY id")
     by = {}
@@ -525,6 +527,27 @@ def start_backtest(req: BacktestReq):
     job = jobs_mod.start("backtest", extra, run=name,
                          label=f"Backtest {req.start} → {req.end}" + "".join(f" · {t}" for t in tags))
     return {"name": name, "job": job}
+
+
+class ResearchReq(BaseModel):
+    deep: bool = True
+    tickers: str | None = Field(default=None, max_length=200, pattern=r"^[A-Za-z0-9.,^\- ]*$")
+
+
+@app.post("/api/research")
+def refresh_research(req: ResearchReq):
+    """Run the AI research step now on the live account: same sources, model and prompts as a live
+    check, but no trading. Results show in the Research tab as a 'Manual refresh'."""
+    extra = ["--quick"] if not req.deep else []
+    t = ",".join(x.strip().upper() for x in (req.tickers or "").replace(" ", ",").split(",") if x.strip())
+    if t:
+        extra += ["--tickers", t]
+    try:
+        job = jobs_mod.start("research", extra, run="live",
+                             label=f"Research refresh ({'deep' if req.deep else 'quick'}{': ' + t if t else ''})")
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {"job": job}
 
 
 class ReplayReq(BaseModel):

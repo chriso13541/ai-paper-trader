@@ -33,9 +33,10 @@ COMMANDS = {
     "backtest":      ("Backtest", ["backtest"], False),
     "replay":        ("Replay AI reviews", ["replay"], False),
     "news":          ("Test news sources", ["news"], False),
+    "research":      ("Research refresh", ["research"], True),
 }
 # jobs that write to live.db must never overlap each other
-LIVE_WRITERS = {"live", "schedule_on"}
+LIVE_WRITERS = {"live", "schedule_on", "research"}
 
 
 def _load() -> list[dict]:

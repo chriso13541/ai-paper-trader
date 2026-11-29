@@ -279,6 +279,20 @@ def focus_tickers(cfg, md, as_of, portfolios, limit: int) -> list[str]:
     return out[:max(limit, len(held))]
 
 
+def _preview(result: dict) -> list[str]:
+    """A few human-readable lines of what a lookup returned (for the dashboard's lookup trail)."""
+    if result.get("error"):
+        return [f"error: {result['error']}"[:200]]
+    if "articles" in result:
+        return [f"{a.get('published') or '?'} · {a.get('publisher') or ''} · {a['title']}"[:200] for a in result["articles"][:6]] \
+            or ["no articles in the lookback window"]
+    if "actions" in result:
+        return [f"{a.get('date')} {a.get('firm')}: {a.get('action')} {a.get('from') or ''}→{a.get('to') or ''}"[:200]
+                for a in result["actions"][:6]] or ["no analyst actions"]
+    keep = {k: v for k, v in result.items() if k not in ("ticker", "query") and not isinstance(v, (dict, list))}
+    return [", ".join(f"{k}={v}" for k, v in list(keep.items())[:8])[:240]] if keep else []
+
+
 def baseline_packet(src: Sources, tickers: list[str]) -> dict:
     pk = {"market": src.get_market_overview(), "tickers": {}}
     for t in tickers:
@@ -340,7 +354,8 @@ class ResearchDesk:
                     calls += 1
                     trail.append({"tool": name, "args": args,
                                   "ok": "error" not in result,
-                                  "items": len(result.get("articles", result.get("actions", [])) or [])})
+                                  "items": len(result.get("articles", result.get("actions", [])) or []),
+                                  "preview": _preview(result)})
                     messages.append({"role": "tool", "tool_name": name, "name": name,
                                      "content": json.dumps(result, default=str)[:6000]})
         except Exception as e:   # the lookup phase failed: still try to write notes from the baseline packet

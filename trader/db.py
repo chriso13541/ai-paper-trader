@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS cashflows (
   id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT, date TEXT, amount REAL, kind TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS research_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, check_label TEXT, model TEXT, tickers TEXT,
-  trail TEXT, tool_calls INTEGER, latency_s REAL, error TEXT, market TEXT);
+  trail TEXT, tool_calls INTEGER, latency_s REAL, error TEXT, market TEXT, packet TEXT);
 CREATE TABLE IF NOT EXISTS opinions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, date TEXT, ticker TEXT, stance TEXT,
   conviction REAL, summary TEXT, changed INTEGER, json TEXT, ref_price REAL, fwd_5d REAL, fwd_20d REAL);
@@ -79,6 +79,8 @@ class DB:
         for col in ("deposits", "twr"):
             if col not in cols:
                 self.con.execute(f"ALTER TABLE equity ADD COLUMN {col} REAL")
+        if "packet" not in {r[1] for r in self.con.execute("PRAGMA table_info(research_runs)")}:
+            self.con.execute("ALTER TABLE research_runs ADD COLUMN packet TEXT")   # what the model was handed
         rcols = {r[1] for r in self.con.execute("PRAGMA table_info(reviews)")}
         if "prompt" not in rcols:
             self.con.execute("ALTER TABLE reviews ADD COLUMN prompt TEXT")   # exact prompt sent (ai.log_prompts)
@@ -172,10 +174,11 @@ class DB:
     def save_research(self, date, check, model, res: dict, md, as_of) -> int:
         notes = res.get("notes") or {}
         cur = self.con.execute(
-            "INSERT INTO research_runs (date,check_label,model,tickers,trail,tool_calls,latency_s,error,market) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO research_runs (date,check_label,model,tickers,trail,tool_calls,latency_s,error,market,packet) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (date, check, model, json.dumps(res.get("tickers")), json.dumps(res.get("trail")),
-             res.get("tool_calls"), res.get("latency_s"), res.get("error"), json.dumps(notes.get("market"))))
+             res.get("tool_calls"), res.get("latency_s"), res.get("error"), json.dumps(notes.get("market")),
+             json.dumps(res.get("packet"), default=str)[:200000] if res.get("packet") else None))
         rid = cur.lastrowid
         m = notes.get("market")
         if m:

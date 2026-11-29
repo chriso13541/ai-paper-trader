@@ -765,6 +765,88 @@ def run_research_step(cfg, args, db, md, as_of, ts, check, preview, have_llm) ->
     return notes, res
 
 
+def _pctf(v) -> str:
+    return "?" if v is None else f"{v:+.1%}"
+
+
+def cmd_research(cfg, args):
+    """Run the AI research step right now, without trading: same news sources, model and prompts as a
+    live check. Saved to the live account's Research tab as a "Manual refresh", and printed in full so
+    you can see exactly what the model had to work with."""
+    from .research import ResearchDesk, Sources, baseline_packet, focus_tickers
+    if not LIVE_DB.exists():
+        raise SystemExit("No live account yet. Run `python -m trader preview` (or wait for the first live check) first.")
+    rcfg = cfg.get("research") or {}
+    db = DB(LIVE_DB)
+    cfg = with_model(cfg, db.get_meta("model"))
+    now = dt.datetime.now(ET)
+    try:
+        md = MarketData.from_yfinance(all_symbols(cfg), start=str(now.date() - dt.timedelta(days=30)), live=True)
+        as_of, last = md.last_date(), md.last_date().date()
+    except Exception as e:
+        raise SystemExit(f"Couldn't get prices from Yahoo Finance ({type(e).__name__}). Check the internet connection, "
+                         "or run `python -m trader news` to see which Yahoo source fails.")
+    if args.tickers:
+        tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()][:12]
+    else:
+        pfs = [Portfolio.from_dict(st) for b in cfg["bots"] if b["use_ai"] and (st := db.load_state(b["name"]))]
+        tickers = focus_tickers(cfg, md, as_of, pfs, int(rcfg.get("focus_max_tickers", 10)))
+    budget = int(rcfg.get("max_tool_calls_update" if args.quick else "max_tool_calls_full", 3 if args.quick else 8))
+    srv = compute.available(cfg["ai"]["model"])
+    if not srv:
+        raise SystemExit(f"No compute server can run {cfg['ai']['model']} right now (python -m trader compute).")
+    print(f"Research refresh · {cfg['ai']['model']} on {srv.name} · {'quick' if args.quick else 'deep'}, up to {budget} lookups"
+          f" · prices as of {last}\nTickers: {', '.join(tickers)}\n")
+    src = Sources(md, as_of, int(rcfg.get("news_lookback_days", 7)))
+
+    print("== What the model is handed up front (baseline packet)")
+    pk = baseline_packet(src, tickers)          # cached in `src`, so the run below reuses it
+    mk = pk["market"]
+    for name in ("S&P 500", "Nasdaq-100", "Russell 2000"):
+        v = mk.get(name) or {}
+        if v:
+            print(f"   {name}: " + ", ".join(f"{k} {x:+.1%}" if isinstance(x, float) and k.startswith("ret") else f"{k} {x}"
+                                               for k, x in v.items()))
+    for name in ("VIX (fear gauge)", "10y Treasury yield x10"):
+        v = mk.get(name) or {}
+        print(f"   {name}: {v.get('error') or v.get('level')}")
+    print(f"   Market headlines: {len(mk.get('headlines') or [])}")
+    for h in (mk.get("headlines") or [])[:3]:
+        print(f"      · {h.get('title')}")
+    for t, d in pk["tickers"].items():
+        pr = d.get("price") or {}
+        hl = d.get("headlines") or []
+        print(f"   {t}: price {pr.get('price', pr.get('error', '?'))}, 5d {_pctf(pr.get('ret_5d'))}, "
+              f"next earnings {(d.get('earnings') or {}).get('next_earnings') or '?'}, {len(hl)} headline(s)")
+        for h in hl:
+            print(f"      · {h.get('published') or '?'} {h.get('title')}")
+
+    print("\n== Research (the model picks what else to look up, then writes its notes)")
+    desk = ResearchDesk(cfg["ai"], rcfg)
+    ts = f"{last.isoformat()} {now:%H:%M}"
+    res = desk.run(src, tickers, db.previous_opinions(), budget, f"manual refresh ({now:%H:%M} ET)")
+    res["packet"] = pk
+    db.save_research(ts, "Manual refresh", cfg["ai"]["model"], res, md, as_of)
+    db.commit()
+    for t in res.get("trail") or []:
+        print(f"   🔎 {t['tool']}({', '.join(f'{k}={v}' for k, v in t['args'].items())}) -> "
+              f"{'ok' if t['ok'] else 'FAILED'}, {t.get('items', 0)} item(s)")
+        for line in (t.get("preview") or [])[:4]:
+            print(f"        {line}")
+    if not res.get("trail"):
+        print("   (no extra lookups: it worked from the baseline packet only)")
+    notes = res.get("notes")
+    if not notes:
+        raise SystemExit(f"\nResearch failed: {res.get('error')}")
+    m = notes.get("market") or {}
+    print(f"\n== Its view  [{res['latency_s']}s]" + (f"  (partial: {res['error']})" if res.get("error") else ""))
+    print(f"   Market: {m.get('stance', '?').upper()}: {m.get('summary', '')}")
+    for n in notes["tickers"]:
+        ch = f"  ↺ changed: {n.get('change_reason')}" if n.get("changed_from_last") else ""
+        print(f"   {n['ticker']:<6} {n['stance']:<8} {n['conviction']:.2f}  {n.get('summary', '')}{ch}")
+    print("\nSaved to the live account's Research tab as 'Manual refresh'. No trades were made.")
+
+
 def cmd_news(cfg, args):
     """Test every research source against Yahoo right now and say plainly what works."""
     import yfinance as yf
@@ -1351,6 +1433,9 @@ def main(argv=None):
     fw.add_argument("--bots", help="comma-separated subset, e.g. ai (default: all bots)")
     fw.add_argument("--model", help="AI model for this forward test's AI bots (default: config ai.model)")
 
+    rs = sub.add_parser("research", help="run the AI research step now (no trading) and show everything it saw")
+    rs.add_argument("--quick", action="store_true", help="quick update budget instead of a deep run")
+    rs.add_argument("--tickers", help="comma list instead of the usual focus tickers, e.g. NVDA,AAPL")
     nw = sub.add_parser("news", help="test the research news sources against Yahoo right now")
     nw.add_argument("tickers", nargs="*", help="tickers to test (default: SPY + first watchlist stock)")
     mp = sub.add_parser("models", help="list the AI models installed on a compute server")
@@ -1383,7 +1468,7 @@ def main(argv=None):
     compute.configure(cfg)
     {"check": cmd_check, "backtest": cmd_backtest, "live": cmd_live, "preview": cmd_preview, "export": cmd_export,
      "contribution": cmd_contribution, "forward": cmd_forward, "models": cmd_models, "model": cmd_model,
-     "replay": cmd_replay, "news": cmd_news, "compute": cmd_compute, "scheduler": cmd_scheduler,
+     "replay": cmd_replay, "news": cmd_news, "research": cmd_research, "compute": cmd_compute, "scheduler": cmd_scheduler,
      "install-services": cmd_install_services,
      "install-schedule": cmd_install_schedule, "uninstall-schedule": cmd_uninstall_schedule,
      "install-dashboard": cmd_install_dashboard,
