@@ -388,6 +388,32 @@ def trust_new_key(name: str, expect_fingerprint: str | None = None, cfg=None) ->
     return {"name": name, "old": old, "new": new_fp}
 
 
+TASKS = {"research": "Research", "review": "Trade reviews", "plans": "Plan write-ups"}
+
+
+def preferred(task: str, cfg=None) -> str | None:
+    """Server to send a kind of work to first (dashboard setting, else config compute.prefer); None = active.
+    Fallback still applies if it's down or lacks the model."""
+    name = (load_settings().get("prefer") or {}).get(task) or ((_cfg(cfg).get("compute") or {}).get("prefer") or {}).get(task)
+    return name if name and any(x.name == name for x in servers(cfg)) else None
+
+
+def set_preferred(task: str, name: str | None, cfg=None):
+    if task not in TASKS:
+        raise ValueError(f"unknown task {task}; one of {', '.join(TASKS)}")
+    if name:
+        get(name, cfg)
+
+    def upd(st):
+        pr = st.get("prefer") or {}
+        if name:
+            pr[task] = name
+        else:
+            pr.pop(task, None)
+        st["prefer"] = pr
+    _edit_settings(upd)
+
+
 def set_active(name: str, cfg=None):
     get(name, cfg)
     update_settings(active=name)
@@ -582,20 +608,31 @@ def _is_structured_error(e: Exception) -> bool:
     return "structured output" in str(e).lower()
 
 
-def _prompted_json(body: dict) -> dict:
-    """Same request without `format`: the schema goes into the system prompt."""
+RULE_MARK = "OUTPUT FORMAT:"
+
+
+def _with_rule(body: dict) -> dict:
+    """Put the JSON schema in the system prompt too. Used with Ollama's `format` (constrained decoding
+    plus explicit grounding) and alone for models that can't do constrained output."""
     fmt = body.get("format")
-    rule = ("\n\nOUTPUT FORMAT: reply with ONE JSON object and nothing else - no prose before or after, "
+    msgs = [dict(m) for m in body.get("messages", [])]
+    if any(RULE_MARK in (m.get("content") or "") for m in msgs if m.get("role") == "system"):
+        return {**body, "messages": msgs}
+    rule = (f"\n\n{RULE_MARK} reply with ONE JSON object and nothing else - no prose before or after, "
             "no markdown code fences.")
     if isinstance(fmt, dict):
         rule += " It must match this JSON Schema exactly (all required fields, allowed values only):\n" + json.dumps(fmt)
-    msgs = [dict(m) for m in body.get("messages", [])]
     sys_i = next((i for i, m in enumerate(msgs) if m.get("role") == "system"), None)
     if sys_i is None:
         msgs.insert(0, {"role": "system", "content": rule.strip()})
     else:
         msgs[sys_i]["content"] = (msgs[sys_i].get("content") or "") + rule
-    return {**{k: v for k, v in body.items() if k != "format"}, "messages": msgs}
+    return {**body, "messages": msgs}
+
+
+def _prompted_json(body: dict) -> dict:
+    """Same request without `format`: the schema lives only in the system prompt."""
+    return {k: v for k, v in _with_rule(body).items() if k != "format"}
 
 
 def extract_json(text: str) -> str | None:
@@ -621,8 +658,8 @@ def _send(s: Server, body: dict, read_timeout: float, deadline_s: float) -> dict
     return ollama_chat(s.base + "/api/chat", body, read_timeout, deadline_s, headers=s.headers())
 
 
-def _send_any_format(s: Server, body: dict, read_timeout: float, deadline_s: float) -> dict:
-    """Send, falling back to prompt-described JSON if this model/server refuses structured output."""
+def _attempt(s: Server, body: dict, read_timeout: float, deadline_s: float) -> dict:
+    """One call, falling back to prompt-described JSON if this model/server refuses structured output."""
     if body.get("format") and f"{s.name}|{body['model']}" in _no_structured():
         msg = _send(s, _prompted_json(body), read_timeout, deadline_s)
     else:
@@ -639,6 +676,47 @@ def _send_any_format(s: Server, body: dict, read_timeout: float, deadline_s: flo
             msg["content"] = js
     msg["_prompted_json"] = True
     return msg
+
+
+def _schema_errors(content: str, schema: dict) -> list[str]:
+    from .schema import validate
+    try:
+        obj = json.loads(content)
+    except (ValueError, TypeError):
+        js = extract_json(content or "")
+        if js is None:
+            return ["the reply is not a JSON object"]
+        obj = json.loads(js)
+    return validate(obj, schema)
+
+
+def _send_any_format(s: Server, body: dict, read_timeout: float, deadline_s: float) -> dict:
+    """Send one call. Replies that were asked for a JSON schema are validated against it, whichever way
+    the JSON was produced; an invalid reply gets ONE corrective retry that shows the model its mistakes.
+    Still invalid -> msg["_schema_errors"] is set, and callers that trade on it fail safe."""
+    fmt = body.get("format")
+    if not isinstance(fmt, dict):
+        return _attempt(s, body, read_timeout, deadline_s)
+    body = _with_rule(body)
+    msg = _attempt(s, body, read_timeout, deadline_s)
+    if msg.get("tool_calls"):
+        return msg
+    errs = _schema_errors(msg.get("content") or "", fmt)
+    if not errs:
+        return msg
+    log.warning("compute: %s reply didn't match its schema (%s); asking it to correct", body["model"], "; ".join(errs[:3]))
+    fix = {**body, "messages": body["messages"] + [
+        {"role": "assistant", "content": (msg.get("content") or "")[:6000]},
+        {"role": "user", "content": "Your reply did not match the required JSON schema:\n- " + "\n- ".join(errs[:10])
+                                    + "\nReply again with ONLY the corrected JSON object."}]}
+    msg2 = _attempt(s, fix, read_timeout, deadline_s)
+    errs2 = _schema_errors(msg2.get("content") or "", fmt)
+    if errs2:
+        log.warning("compute: %s reply still invalid after one correction: %s", body["model"], "; ".join(errs2[:3]))
+        msg2["_schema_errors"] = errs2
+    else:
+        msg2["_repaired"] = True
+    return msg2
 
 
 def chat(body: dict, read_timeout: float = 180, deadline_s: float = 900, server: str | None = None,

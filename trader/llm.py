@@ -219,11 +219,13 @@ class LLMReviewer:
         self.anon = Anonymizer(anonymize)
         self.day_counter = 0
 
-    def _chat(self, body):
-        return compute.chat(body, self.cfg.get("timeout_s", 180), self.cfg.get("deadline_s", 600), server=self.server)
+    def _chat(self, body, task: str = "review"):
+        # a pinned server (backtests) wins; otherwise the node preferred for this kind of work, else the active one
+        return compute.chat(body, self.cfg.get("timeout_s", 180), self.cfg.get("deadline_s", 600),
+                            server=self.server or compute.preferred(task))
 
     def available(self) -> bool:
-        s = compute.available(self.model, self.server)
+        s = compute.available(self.model, self.server or compute.preferred("review"))
         if not s:
             log.warning("No compute server has %s right now (active: %s). Check Tools -> Compute servers, "
                         "or run `ollama pull %s` on the compute server.", self.model, compute.active_name(), self.model)
@@ -280,7 +282,7 @@ class LLMReviewer:
         }
         t0 = time.time()
         try:
-            msg = self._chat(body)
+            msg = self._chat(body, task="plans")
             out = json.loads(msg["content"])
             out["_latency_s"] = round(time.time() - t0, 1)
             return out
@@ -309,6 +311,8 @@ class LLMReviewer:
                 msg = self._chat(body)
                 raw = msg.get("content", "")
                 server = msg.get("_server")
+                if msg.get("_schema_errors"):   # still wrong after one correction: don't trade on it
+                    raise ValueError("reply didn't match the review schema: " + "; ".join(msg["_schema_errors"][:3]))
                 parsed = json.loads(raw)
                 if msg.get("thinking"):
                     parsed["_thinking"] = msg["thinking"]

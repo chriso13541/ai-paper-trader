@@ -38,6 +38,21 @@ COMMANDS = {
 # jobs that write to live.db must never overlap each other
 LIVE_WRITERS = {"live", "schedule_on", "research"}
 
+# Hard wall-clock limits. A job past its limit is stopped, so a compute node that stalls or drops off
+# Wi-Fi can't leave a live check hanging (and blocking the next one). Each model call already has its
+# own read timeout and deadline; this is the backstop. None = no limit (backtests can take hours).
+MAX_MINUTES = {"check": 5, "news": 5, "preview": 45, "live": 40, "research": 30, "export_all": 15,
+               "schedule_on": 5, "schedule_off": 5, "backtest": None, "replay": None}
+
+
+def _limit(kind: str) -> float | None:
+    try:
+        from .config import load_config
+        over = (load_config().get("jobs") or {}).get("max_minutes") or {}
+    except Exception:
+        over = {}
+    return over.get(kind, MAX_MINUTES.get(kind))
+
 
 def _load() -> list[dict]:
     try:
@@ -88,6 +103,8 @@ def status(job: dict, tail: int = 8) -> dict:
     running = code is None and _alive(job["pid"])
     if running:
         state = "running"
+    elif job.get("timed_out"):
+        state = "timed out"
     elif job.get("stopped"):
         state = "stopped"
     elif code is None:
@@ -98,10 +115,32 @@ def status(job: dict, tail: int = 8) -> dict:
             "elapsed_s": round((time.time() if running else job.get("ended", time.time())) - job["started"])}
 
 
+def _kill(pid: int):
+    try:
+        os.killpg(pid, signal.SIGTERM)          # whole group: sh + python
+    except ProcessLookupError:
+        return
+    for _ in range(20):                         # give it 10 s to save what it has, then force it
+        time.sleep(0.5)
+        if not _alive(pid):
+            return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def list_jobs(tail: int = 8) -> list[dict]:
     jobs = _load()
     out, changed = [], False
     for j in jobs:
+        lim = _limit(j["kind"])
+        if lim and not j.get("timed_out") and _alive(j["pid"]) and time.time() - j["started"] > lim * 60:
+            with open(LOGS / f"{j['id']}.log", "a") as f:
+                f.write(f"\nTIMED OUT: still running after {lim:g} minutes, so it was stopped "
+                        f"(limit for '{j['kind']}' jobs; change it under jobs: max_minutes in config.yaml).\n")
+            _kill(j["pid"])
+            j["timed_out"], j["ended"], changed = True, time.time(), True
         s = status(j, tail)
         if not s["running"] and "ended" not in j:
             j["ended"] = time.time()

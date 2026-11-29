@@ -157,6 +157,13 @@ class BotRunner:
             else:
                 dec = {"verdict": "auto", "size_scale": 1.0, "confidence": None, "reasoning": None}
 
+            # options need more conviction from the AI than stock trades
+            need = float(self.cfg["options"].get("min_ai_confidence", 0) or 0)
+            if (self.use_ai and p.kind == "option" and p.action == "BUY" and need
+                    and dec.get("verdict") in ("approve", "reduce") and (dec.get("confidence") or 0) < need):
+                dec = {**dec, "verdict": "reject", "size_scale": 0.0,
+                       "reasoning": f"[Options need AI confidence {need:.2f}+; it gave {dec.get('confidence') or 0:.2f}] "
+                                    + (dec.get("reasoning") or "")}
             # realized P&L is only known after the sell, so grab cost basis first
             held = self.pf.positions.get(p.key)
             qty, block = self.risk.size(p, dec["size_scale"], self.pf, self.broker, as_of)

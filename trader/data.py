@@ -124,6 +124,31 @@ def recent_news(symbol: str, limit: int = 3) -> list[str]:
         return []
 
 
+_EARN: dict = {}
+
+
+def next_earnings(symbol: str) -> dt.date | None:
+    """Next earnings date from Yahoo (live mode only; there's no history for backtests). Cached per
+    symbol for the day. None if unknown, an ETF, or Yahoo didn't answer."""
+    key = (symbol, dt.date.today())
+    if key in _EARN:
+        return _EARN[key]
+    nxt = None
+    try:
+        import yfinance as yf
+        cal = yf.Ticker(symbol).calendar or {}
+        today = today_et()
+        for d in cal.get("Earnings Date") or []:
+            d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
+            if d >= today:
+                nxt = d
+                break
+    except Exception as e:
+        log.debug("earnings lookup failed for %s: %s", symbol, e)
+    _EARN[key] = nxt
+    return nxt
+
+
 def today_et() -> dt.date:
     try:
         from zoneinfo import ZoneInfo

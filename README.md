@@ -388,6 +388,31 @@ The 10% trailing stop is unchanged and still catches sharp drops. In the dashboa
 **Exit rules → Classic** runs the original rule, so you can compare both on the same dates
 (`--exit-rules classic` on the command line).
 
+### Hard risk rules (`risk:` and `options:` in config.yaml)
+
+Checked after the strategy and the AI, before anything is bought; each veto is logged with its reason
+in Analysis → Every decision:
+- **Daily loss circuit breaker** (`risk.daily_loss_halt: 0.03`): once an account is down 3% on the day,
+  no new tactical or option entries (exits and core rebalancing still run). Contributions don't count.
+- **Option liquidity** (`max_spread_pct`, `min_open_interest`, `min_volume`): no wide spreads or thin
+  contracts. The picker prefers liquid strikes; live chains only (backtests have no open-interest data).
+- **No estimated prices** (`require_live_quote`): live option buys need a real bid/ask, so nothing is
+  bought on a guessed price when the market is closed (that includes weekend previews).
+- **Earnings** (`avoid_earnings`): no option whose life spans the next earnings date (IV crush). Live only.
+- **Options need more AI conviction** (`min_ai_confidence: 0.75`) than stock trades.
+- **Every model reply is checked against its JSON schema**, even in prompt-only mode. A bad reply gets one
+  correction attempt that shows the model its mistakes; if it's still wrong, the AI bot treats it as a reject.
+
+### Reliability
+
+- **Job time limits** (`jobs: max_minutes:` overrides): checks 5 min, live 40, preview 45, research 30.
+  A stalled job is stopped and its log says why, so a compute node that drops off Wi-Fi can't hang the
+  next check. Backtests have no limit.
+- **Each scheduled check runs once per day per account.** It's recorded when it starts, so a check
+  that stalled partway can't be re-run into duplicate trades (`--force` overrides).
+- **Task routing:** Tools → Compute servers → "Which server does what" (or `compute prefer research
+  gamingpc`) sends research, trade reviews or plan write-ups to a preferred node first.
+
 ### Turning options off
 
 - `options.enabled: false` never opens options anywhere (existing ones still exit normally).
@@ -512,9 +537,21 @@ trader/
   engine.py            one step for one bot
   db.py                SQLite logging + 20-day decision scoring
   replay.py            re-send saved AI prompts to another model and compare verdicts
-  cli.py               check / backtest / live / compute / scheduler / install-services / serve
+  cli/                 the `python -m trader ...` commands
+    __init__.py        argument parser + main()
+    common.py          shared helpers: AI reviewer setup, model/compute checks, cash & contribution parsing
+    backtest.py        backtest, replay
+    live.py            live checks, preview, research refresh, news test, health check, export
+    forward.py         forward tests
+    nodes.py           compute, models, model
+    schedule.py        Linux scheduler service, macOS launchd, install-services
+    serve.py           serve, install-dashboard
+  schema.py            JSON-schema check applied to every model reply
 computenode/           the compute node: copy to each machine with Ollama (signed API, TOFU keys, service installers)
 web/
   server.py            FastAPI API (read-only, plus start-backtest / reset-live controls)
-  static/index.html    dashboard (no build step, no CDN)
+  static/index.html    dashboard markup (no build step, no CDN)
+  static/css/app.css   styles
+  static/js/*.js       page script, split by area (01-core ... 09-wiring); the server joins them in
+                       file-name order into one script at /static/app.js, so they share one scope
 ```

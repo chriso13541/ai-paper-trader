@@ -72,11 +72,19 @@ options:
   stop_loss: 0.50             # close at -50%
   close_dte: 7                # close anything with 7 days or fewer left
   allow_puts: true            # bearish puts on names in a confirmed downtrend
+  # hard vetoes in risk.py (logged with the reason in Analysis -> Every decision):
+  max_spread_pct: 0.10        # don't buy if the bid-ask spread is wider than 10% of the price
+  min_open_interest: 100      # ...or fewer open contracts than this (live data only)
+  min_volume: 0               # ...or fewer contracts traded today (0 = don't check)
+  require_live_quote: true    # live: never buy on an estimated price (no real bid/ask)
+  avoid_earnings: true        # live: don't buy options whose life spans the next earnings date (IV crush)
+  min_ai_confidence: 0.75     # AI bot: option buys need at least this confidence (stock trades use ai.min_confidence)
 
 risk:                         # hard limits. The AI cannot override these.
   max_daily_trades: 8
   min_cash_pct: 0.02
   max_drawdown_halt: 0.25     # stop opening new positions if down 25% from peak
+  daily_loss_halt: 0.03       # circuit breaker: no new tactical/option entries once down 3% on the day (exits still run)
   equity_slippage_bps: 5
   option_spread_pct: 0.04     # backtest: assume you pay 2% over mid, sell 2% under
   option_fee_per_contract: 0.65

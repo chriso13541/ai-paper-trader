@@ -67,6 +67,8 @@ class Portfolio:
     next_contrib: str = ""            # ISO date the next contribution is due
     pending_invest: bool = False      # new cash arrived: invest it into core at the next decision
     last_exit: dict = field(default_factory=dict)  # ticker -> date of its last tactical sale (re-entry cool-down)
+    day_start_eq: float = 0.0         # equity at the first check of the day (daily loss circuit breaker)
+    day_start_deposits: float = 0.0   # deposits at that moment, so a contribution doesn't look like a gain
 
     def equity(self) -> float:
         return self.cash + sum(p.value for p in self.positions.values())
@@ -92,7 +94,7 @@ class Portfolio:
     def from_dict(cls, d: dict) -> "Portfolio":
         pos = {k: Position(**v) for k, v in d.get("positions", {}).items()}
         extra = {k: d[k] for k in ("deposits", "twr", "last_eq", "flow_since_snap", "peak_twr", "bench_units",
-                                   "next_contrib", "pending_invest", "last_exit") if k in d}
+                                   "next_contrib", "pending_invest", "last_exit", "day_start_eq", "day_start_deposits") if k in d}
         return cls(cash=d["cash"], positions=pos, peak_equity=d.get("peak_equity", 0.0),
                    trades_today=d.get("trades_today", 0), trade_day=d.get("trade_day", ""), **extra)
 

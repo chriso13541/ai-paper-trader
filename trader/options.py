@@ -152,10 +152,21 @@ class LiveOptions:
                 self._chains[k] = pd.DataFrame()
         return self._chains[k]
 
+    @staticmethod
+    def _liq(row) -> dict:
+        def num(k):
+            try:
+                v = float(row.get(k))
+                return None if v != v else v      # NaN -> None
+            except (TypeError, ValueError):
+                return None
+        return {"oi": num("openInterest"), "volume": num("volume")}
+
     def _row_quote(self, row, c: Contract, as_of):
         bid, ask, last = float(row.get("bid") or 0), float(row.get("ask") or 0), float(row.get("lastPrice") or 0)
         if bid > 0 and ask > 0:
-            return {"bid": bid, "ask": ask, "mid": (bid + ask) / 2}
+            mid = (bid + ask) / 2
+            return {"bid": bid, "ask": ask, "mid": mid, "spread_pct": (ask - bid) / mid, "real_quote": True, **self._liq(row)}
         iv = float(row.get("impliedVolatility") or 0)
         spot = self.md.price(c.underlying, as_of)
         if iv > 0.01 and spot:
@@ -164,7 +175,8 @@ class LiveOptions:
             mid = last
         if mid <= 0:
             return None
-        return {"bid": mid * 0.97, "ask": mid * 1.03, "mid": mid}
+        # no live bid/ask (market closed or no quotes): estimated price, no real spread to judge
+        return {"bid": mid * 0.97, "ask": mid * 1.03, "mid": mid, "spread_pct": None, "real_quote": False, **self._liq(row)}
 
     def quote(self, c: Contract, as_of):
         if c.dte(as_of) < 0:

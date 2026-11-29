@@ -15,6 +15,30 @@ class RiskManager:
         d = pd.Timestamp(as_of).date().isoformat()
         if pf.trade_day != d:
             pf.trade_day, pf.trades_today = d, 0
+            pf.day_start_eq, pf.day_start_deposits = pf.equity(), pf.deposits
+
+    def day_loss(self, pf) -> float:
+        """Today's loss as a fraction of the day's starting equity (deposits today don't count)."""
+        if not pf.day_start_eq:
+            return 0.0
+        flows = pf.deposits - (pf.day_start_deposits or pf.deposits)
+        return max(0.0, 1 - (pf.equity() - flows) / pf.day_start_eq)
+
+    def option_veto(self, prop, as_of) -> str | None:
+        """Hard rules for buying options, on top of the strategy's own limits."""
+        from .strategy import liquidity_problem
+        o, s = self.cfg["options"], prop.signals or {}
+        why = liquidity_problem(self.cfg, s)
+        if why:
+            return why
+        if o.get("require_live_quote", True) and s.get("real_quote") is False:
+            return "no live bid/ask quote (market closed or no quotes): price would be a guess"
+        if o.get("avoid_earnings", True) and s.get("next_earnings") and s.get("expiry"):
+            today = pd.Timestamp(as_of).date().isoformat()
+            if today <= s["next_earnings"] <= s["expiry"]:
+                return (f"earnings on {s['next_earnings']} fall before expiry {s['expiry']} "
+                        "(implied volatility usually collapses after earnings)")
+        return None
 
     def size(self, prop, scale: float, pf, broker, as_of) -> tuple[float, str | None]:
         """Return (final_qty, block_reason). final_qty 0 means don't trade."""
@@ -32,6 +56,13 @@ class RiskManager:
             return 0, f"daily trade limit ({self.r['max_daily_trades']}) reached"
         if pf.drawdown() > self.r["max_drawdown_halt"] and prop.bucket != "core":
             return 0, f"drawdown halt: account down more than {self.r['max_drawdown_halt']:.0%} from peak"
+        halt = self.r.get("daily_loss_halt", 0.03)
+        if halt and prop.bucket != "core" and self.day_loss(pf) > halt:
+            return 0, f"daily loss circuit breaker: account down {self.day_loss(pf):.1%} today (limit {halt:.0%})"
+        if prop.kind == "option":
+            why = self.option_veto(prop, as_of)
+            if why:
+                return 0, why
 
         px = broker.quote_buy(prop.key, prop.kind, as_of)
         if not px:

@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import Response, FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,9 +96,27 @@ async def sqlite_busy(request: Request, exc: sqlite3.OperationalError):
     return PlainTextResponse(f"busy: {exc}", status_code=503)
 
 
+NO_CACHE = {"Cache-Control": "no-cache"}   # always revalidate: a new version shows up on the next load
+
+
+@app.get("/static/css/app.css")
+def app_css():
+    return FileResponse(STATIC / "css" / "app.css", media_type="text/css", headers=NO_CACHE)
+
+
+@app.get("/static/app.js")
+def app_js():
+    """The page script. It's kept as several files in web/static/js/ (edit those) and joined here in
+    file-name order into ONE script, so it behaves exactly like a single <script> block."""
+    parts = []
+    for f in sorted((STATIC / "js").glob("*.js")):
+        parts.append(f"// ===== {f.name} =====\n" + f.read_text())
+    return Response("\n".join(parts), media_type="application/javascript", headers=NO_CACHE)
+
+
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "index.html", headers=NO_CACHE)
 
 
 def _prompt_count(con) -> int:
@@ -825,7 +843,8 @@ def compute_list():
     cfg = load_config()
     compute.configure(cfg)
     return {"active": compute.active_name(cfg), "fallback": compute.fallback_enabled(cfg),
-            "host_fingerprint": compute.host_identity().fingerprint, "servers": compute.all_status(cfg)}
+            "host_fingerprint": compute.host_identity().fingerprint, "servers": compute.all_status(cfg),
+            "prefer": {t: compute.preferred(t, cfg) for t in compute.TASKS}, "tasks": compute.TASKS}
 
 
 class ComputeUse(BaseModel):
@@ -886,6 +905,20 @@ def compute_remove(name: str):
         raise HTTPException(400, (e.args[0] if e.args else str(e)))
     _COMPUTE_CACHE["t"] = 0
     return r
+
+
+class PreferReq(BaseModel):
+    task: str = Field(pattern="^(research|review|plans)$")
+    name: str | None = Field(default=None, max_length=40)
+
+
+@app.post("/api/compute/prefer")
+def compute_prefer(req: PreferReq):
+    try:
+        compute.set_preferred(req.task, req.name or None, load_config())
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, e.args[0] if e.args else str(e))
+    return {"task": req.task, "name": req.name or None}
 
 
 class FallbackReq(BaseModel):

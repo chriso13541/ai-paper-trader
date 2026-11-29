@@ -321,7 +321,8 @@ class ResearchDesk:
             body["format"] = fmt
         # streaming: only fails if the model goes silent for read_timeout_s, or the call runs past deadline_s
         return compute.chat(body, float(self.r.get("read_timeout_s", 180)),
-                            float(self.r.get("call_deadline_s", 600)), server=self.ai.get("compute"))
+                            float(self.r.get("call_deadline_s", 600)),
+                            server=self.ai.get("compute") or compute.preferred("research"))
 
     def run(self, src: Sources, tickers: list[str], previous: dict, budget: int, check_label: str) -> dict:
         t0 = time.time()

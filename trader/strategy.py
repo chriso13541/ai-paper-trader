@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import pandas as pd
 
+from .data import next_earnings
 from .options import MULT, Contract
 
 _ids = itertools.count(1)
@@ -116,6 +117,23 @@ def options_allowed(cfg, equity: float) -> tuple[bool, str | None]:
     if equity < float(o.get("min_account", 0) or 0):
         return False, f"account under the ${float(o['min_account']):,.0f} options minimum"
     return True, None
+
+
+def liquidity_problem(cfg, q: dict) -> str | None:
+    """Why an option quote is too illiquid to trade, or None. Only judges what's known:
+    backtests have no open interest, and an estimated (closed-market) quote has no real spread."""
+    o = cfg["options"]
+    sp, oi, vol = q.get("spread_pct"), q.get("oi"), q.get("volume")
+    mx = o.get("max_spread_pct", 0.10)
+    if sp is not None and mx and sp > mx:
+        return f"bid-ask spread {sp:.0%} is wider than the {mx:.0%} limit"
+    mo = o.get("min_open_interest", 100)
+    if oi is not None and mo and oi < mo:
+        return f"open interest {oi:.0f} is below the {mo} minimum"
+    mv = o.get("min_volume", 0)
+    if vol is not None and mv and vol < mv:
+        return f"volume {vol:.0f} today is below the {mv} minimum"
+    return None
 
 
 def market_context(md, benchmark: str, as_of) -> dict:
@@ -309,15 +327,18 @@ class Strategy:
             pick = self._pick_contract(opts, sym, right, s["price"], per_trade, as_of)
             if not pick:
                 continue
-            c, ask = pick
+            c, ask, row = pick
             qty = max(1, int(per_trade // (ask * MULT)))
+            liq = {k: row.get(k) for k in ("spread_pct", "oi", "volume", "real_quote")}
+            earn = next_earnings(sym) if getattr(md, "live", False) else None
             side = "call" if right == "C" else "put"
             trend = "uptrend" if right == "C" else "downtrend"
             out.append(Proposal("BUY", "option", c.key, "options", qty, ask,
                                 f"Long {side}: {trend}, 3m momentum {s['ret_3m']:+.1%}, "
                                 f"strike {c.strike:g} ({(c.strike / s['price'] - 1):+.1%} vs spot), "
                                 f"{c.dte(as_of)} DTE. Max loss = premium paid.",
-                                {**s, "dte": c.dte(as_of), "strike": c.strike, "right": right}))
+                                {**s, "dte": c.dte(as_of), "strike": c.strike, "right": right, **liq,
+                                 "expiry": c.expiry.isoformat(), "next_earnings": earn.isoformat() if earn else None}))
             budget_left -= qty * ask * MULT
         return out
 
@@ -336,7 +357,9 @@ class Strategy:
         else:
             rows = [r for r in rows if spot * (1 - o["max_otm"]) <= r["strike"] <= spot]
             rows.sort(key=lambda r: -r["strike"])
-        for r in rows:
-            if 0.05 <= r["ask"] and r["ask"] * MULT <= budget:
-                return Contract(sym, exp, r["strike"], right), r["ask"]
+        affordable = [r for r in rows if 0.05 <= r["ask"] and r["ask"] * MULT <= budget]
+        # prefer contracts that pass the liquidity rules (risk.py vetoes the rest anyway)
+        liquid = [r for r in affordable if not liquidity_problem(self.cfg, r)]
+        for r in liquid or affordable:
+            return Contract(sym, exp, r["strike"], right), r["ask"], r
         return None
