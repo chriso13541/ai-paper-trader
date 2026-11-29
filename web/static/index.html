@@ -306,6 +306,81 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
 .cmd code { font-size: 12px; justify-self: start; }
 .cmd .btn { justify-self: start; }
 .cmd .out { font-size: 13px; }
+
+/* ===================================================================== tools: sections */
+.subnav { display: flex; gap: 4px; overflow-x: auto; margin: 0 0 16px; padding: 4px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); scrollbar-width: none; }
+.subnav::-webkit-scrollbar { display: none; }
+.subnav button { border: 0; background: none; padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  color: var(--text-2); white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; }
+.subnav button:hover { color: var(--text); background: var(--surface-2); }
+.subnav button[aria-selected="true"] { background: var(--brand-tint); color: var(--brand-strong); }
+.subnav .badge { font-size: 11.5px; font-weight: 700; min-width: 19px; height: 19px; padding: 0 6px; border-radius: 999px;
+  background: var(--brand); color: #fff; display: inline-grid; place-items: center; }
+[data-group].gone { display: none !important; }
+
+/* backtests: form + runs side by side */
+.bt-layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.bt-layout > #btformcard { position: sticky; top: 76px; }
+@media (max-width: 1100px) { .bt-layout { grid-template-columns: minmax(0, 1fr); } .bt-layout > #btformcard { position: static; } }
+#btformcard .fields { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.btc { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; display: grid; gap: 10px; background: var(--surface); }
+.btc + .btc { margin-top: 12px; }
+.btc.running { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-tint); }
+.btc .h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.btc .h .nm { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+.btc .h .when { color: var(--text-2); font-size: 13px; margin-left: auto; white-space: nowrap; }
+.btc .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface-2);
+  color: var(--text-2); border: 1px solid var(--border); white-space: nowrap; }
+.tag.ai { color: var(--brand-strong); background: var(--brand-tint); border-color: transparent; }
+.tag.warn { color: var(--loss); border-style: dashed; }
+.btc .res { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
+.btc .res > div { background: var(--surface-2); border-radius: 9px; padding: 8px 11px; display: grid; gap: 1px; }
+.btc .res .k { font-size: 12px; color: var(--text-2); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.btc .res .v { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.btc .res .s { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.btc .res .win { outline: 2px solid var(--brand); outline-offset: -2px; }
+.btc .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.btc .acts .btn, .job .btn.sm, .btn.sm { padding: 5px 11px; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
+.btc .prog { margin: 0; }
+.btc .pmeta { font-size: 12.5px; color: var(--text-2); display: flex; gap: 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.dot-s { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+/* ===================================================================== log viewer */
+.term { font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 9px; padding: 8px 0; overflow: auto; color: var(--text); }
+.term .ln { display: grid; grid-template-columns: 3.6em minmax(0, 1fr); padding: 0 12px 0 0; }
+.term .ln:hover { background: color-mix(in srgb, var(--border) 45%, transparent); }
+.term .no { color: var(--neutral); text-align: right; padding-right: 12px; user-select: none; }
+.term .tx { white-space: pre-wrap; overflow-wrap: anywhere; }
+.term.nowrap .tx { white-space: pre; overflow-wrap: normal; }
+.term .cmdline .tx { color: var(--brand-strong); font-weight: 700; }
+.term .err .tx { color: var(--loss); }
+.term .err { background: color-mix(in srgb, var(--loss) 9%, transparent); }
+.term .warn .tx { color: var(--series-4); }
+.term .ok .tx { color: var(--gain); }
+.term .info .tx { color: var(--text-2); }
+.term .head .tx { font-weight: 700; }
+.term .exit0 .tx { color: var(--gain); font-weight: 700; }
+.term .exitn .tx { color: var(--loss); font-weight: 700; }
+.term mark { background: var(--series-4); color: #000; border-radius: 2px; }
+.term.mini { padding: 6px 0; max-height: 170px; margin-top: 10px; font-size: 12px; }
+.term.mini .ln { grid-template-columns: minmax(0,1fr); padding: 0 10px; }
+.term.mini .no { display: none; }
+
+.lv-back { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 60; display: grid; place-items: center; padding: 18px; }
+.lv { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; width: min(1100px, 100%);
+  height: min(86vh, 900px); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+.lv .lv-h { display: flex; gap: 10px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.lv .lv-h h3 { margin: 0; font-size: 16px; flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+.lv .lv-bar { display: flex; gap: 8px; align-items: center; padding: 10px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; font-size: 13px; }
+.lv .lv-bar input[type=search] { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); width: 200px; font-size: 13px; }
+.lv .lv-bar label { display: inline-flex; gap: 6px; align-items: center; color: var(--text-2); font-weight: 600; }
+.lv .term { margin: 12px 18px; border-radius: 10px; }
+.lv .lv-f { padding: 10px 18px 14px; font-size: 12.5px; color: var(--text-2); display: flex; gap: 14px; flex-wrap: wrap; }
+.lv .counts span { margin-right: 10px; }
+@media (max-width: 640px) { .lv-back { padding: 0; } .lv { height: 100vh; border-radius: 0; } .lv .term { margin: 8px; } }
 /* research */
 .stance { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 700; padding: 2px 9px;
           border-radius: 999px; white-space: nowrap; border: 1px solid transparent; }
@@ -607,15 +682,22 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
 
     <!-- ============================================================ TOOLS -->
     <section data-panel="tools" class="hide">
-      <div style="display:grid;gap:18px">
-        <div class="card"><div class="hd"><h2>Running now</h2><span class="muted" style="font-size:13px" id="statusasof"></span></div>
+      <div class="subnav" id="toolsnav" role="tablist" aria-label="Tools sections">
+        <button data-group="overview" role="tab">Overview<span class="badge hide" id="nav-running"></span></button>
+        <button data-group="backtests" role="tab">Backtests<span class="badge hide" id="nav-bt"></span></button>
+        <button data-group="live" role="tab">Live account</button>
+        <button data-group="ai" role="tab">AI &amp; compute</button>
+        <button data-group="commands" role="tab">Commands</button>
+      </div>
+      <div style="display:grid;gap:18px" id="toolsbody">
+        <div class="card" data-group="overview"><div class="hd"><h2>Running now</h2><span class="muted" style="font-size:13px" id="statusasof"></span></div>
           <div class="bd">
             <div class="statusrow" id="statusrow"></div>
             <div id="runningjobs"></div>
             <details id="recentwrap" style="margin-top:12px"><summary>Recently finished</summary><div id="recentjobs"></div></details>
           </div></div>
 
-        <div class="card"><div class="hd"><h2>Commands</h2></div><div class="bd">
+        <div class="card" data-group="commands"><div class="hd"><h2>Commands</h2></div><div class="bd">
           <div class="cmds">
             <div class="cmd"><h3>Health check</h3><p>Confirms Yahoo Finance data and that the active compute server has the model.</p>
               <code>python -m trader check</code><button class="btn primary" data-job="check">Run check</button><div class="out" data-out="check"></div></div>
@@ -632,7 +714,7 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
               <div class="out" data-out="export_all"></div></div>
           </div></div></div>
 
-        <div class="card"><div class="hd"><h2>Compute servers</h2><button class="btn" id="computerefresh" style="padding:5px 10px;font-size:13px">Refresh</button></div><div class="bd">
+        <div class="card" data-group="ai"><div class="hd"><h2>Compute servers</h2><button class="btn" id="computerefresh" style="padding:5px 10px;font-size:13px">Refresh</button></div><div class="bd">
           <p class="muted" style="margin:0 0 12px;font-size:13.5px">The machines that run the AI models. Each one runs the <b>compute node</b> (<code>computenode/</code> in this repo) next to Ollama.
             Every request and answer is signed; a node's key is pinned the first time you add it, and calls stop if it ever changes.
             Live checks use the <b>active</b> server; switching takes effect at the next model call. If a server is asleep or off, the AI bot skips new trades for that check,
@@ -656,7 +738,7 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
           <div class="msg" id="computemsg"></div>
         </div></div>
 
-        <div class="card"><div class="hd"><h2>AI model</h2><span class="muted" id="modelnow" style="font-size:13px"></span></div><div class="bd">
+        <div class="card" data-group="ai"><div class="hd"><h2>AI model</h2><span class="muted" id="modelnow" style="font-size:13px"></span></div><div class="bd">
           <p class="muted" style="margin:0 0 12px;font-size:13.5px">Pick which installed model the <b>live account</b> uses for research, trade reviews and plans.
             It takes effect at the next check, and your <code>config.yaml</code> is left alone. Backtests and forward tests each have their own picker.
             Same as <code>python -m trader model --set NAME</code>. To install more models, run <code>ollama pull NAME</code> on the compute server.</p>
@@ -670,24 +752,7 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
           <p class="muted" id="aisettings" style="margin:10px 0 0;font-size:12.5px"></p>
         </div></div>
 
-        <div class="card"><div class="hd"><h2>Compare models on the same reviews</h2></div><div class="bd">
-          <p class="muted" style="margin:0 0 12px;font-size:13.5px">Re-sends the exact prompts a run's AI bot saw to a different model, then compares the verdicts and checks which ones held up 20 trading days later.
-            No new market data, so both models are judged on identical inputs. Only runs made with prompt logging on (from this update) can be replayed.
-            Same as <code>python -m trader replay RUN --model NAME</code>.</p>
-          <form class="f" id="replayform">
-            <div class="fields">
-              <label>Run<select name="run" id="replayrun" class="run" style="max-width:none;width:100%"></select></label>
-              <label>Compute server<select name="compute" id="replaycompute" class="run computepick" data-models="#replaymodel" style="max-width:none;width:100%"></select></label>
-              <label>Compare with model<select name="model" id="replaymodel" class="run modelpick" style="max-width:none;width:100%"></select></label>
-              <label>Only the first N reviews (optional)<input type="number" min="1" name="limit" placeholder="all"></label>
-            </div>
-            <div><button class="btn primary" type="submit">Start replay</button></div>
-            <div class="msg" id="replaymsg"></div>
-          </form>
-          <div class="tscroll" id="replaytable" style="margin-top:12px"></div>
-        </div></div>
-
-        <div class="card"><div class="hd"><h2>Forward tests</h2></div><div class="bd">
+                <div class="card" data-group="live"><div class="hd"><h2>Forward tests</h2></div><div class="bd">
           <p class="muted" style="margin:0 0 12px;font-size:13.5px">Extra paper runs on <b>live</b> data, each with its own balances, contribution and end date. They trade at the same
             checks as the live account (sharing its research) and freeze when they end. The main live account is never affected.
             Same as <code>python -m trader forward start NAME --end YYYY-MM-DD --cash 5000</code>.</p>
@@ -711,7 +776,7 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
             <div class="msg" id="fwdmsg"></div>
           </form></details></div></div>
 
-        <div class="card"><div class="hd"><h2>Recurring contribution</h2><span class="muted" id="contribnow" style="font-size:13px"></span></div><div class="bd">
+        <div class="card" data-group="live"><div class="hd"><h2>Recurring contribution</h2><span class="muted" id="contribnow" style="font-size:13px"></span></div><div class="bd">
           <p class="muted" style="margin:0 0 12px;font-size:13.5px">Free cash added to each live bot on a schedule, like part of a paycheck. It's invested into the core ETFs at the next check.
             Contributions are never counted as gains: returns are time-weighted, and SPY "buys" with the same deposits.
             Same as <code>python -m trader contribution --set 300 --frequency monthly</code>.</p>
@@ -724,8 +789,9 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
             <div class="msg" id="contribmsg"></div>
           </form></div></div>
 
-        <div class="card"><div class="hd"><h2>Run a backtest</h2></div><div class="bd">
-          <p class="muted" style="margin:0 0 12px;font-size:13.5px">Same as <code>python -m trader backtest --start … --end … --cash bot=amount --contribute 300</code>. Progress shows up under Running now.</p>
+        <div class="bt-layout" data-group="backtests">
+          <div class="card" id="btformcard"><div class="hd"><h2>New backtest</h2></div><div class="bd">
+          <p class="muted" style="margin:0 0 12px;font-size:13.5px">Replays past market data day by day. Progress and results show up in <b>Backtest runs</b>. Same as <code>python -m trader backtest …</code>.</p>
           <form class="f" id="btform">
             <div class="fields">
               <label>Start date<input type="date" name="start" required></label>
@@ -756,8 +822,31 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
             <div><button class="btn primary" type="submit">Start backtest</button></div>
             <div class="msg" id="btmsg"></div>
           </form></div></div>
+          <div class="card" id="btrunscard"><div class="hd"><h2>Backtest runs</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input type="search" id="btsearch" placeholder="Filter by name or model" aria-label="Filter backtests" style="padding:6px 10px;font-size:13px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);width:180px">
+              <div class="seg" id="btfilter" role="group" aria-label="Show"><button data-f="all" aria-pressed="true">All</button><button data-f="running" aria-pressed="false">Running</button><button data-f="done" aria-pressed="false">Finished</button></div>
+            </div></div>
+            <div class="bd" id="btlist"><div class="empty">No backtests yet.</div></div></div>
+        </div>
+        <div class="card" data-group="backtests"><div class="hd"><h2>Compare models on the same reviews</h2></div><div class="bd">
+          <p class="muted" style="margin:0 0 12px;font-size:13.5px">Re-sends the exact prompts a run's AI bot saw to a different model, then compares the verdicts and checks which ones held up 20 trading days later.
+            No new market data, so both models are judged on identical inputs. Only runs made with prompt logging on (from this update) can be replayed.
+            Same as <code>python -m trader replay RUN --model NAME</code>.</p>
+          <form class="f" id="replayform">
+            <div class="fields">
+              <label>Run<select name="run" id="replayrun" class="run" style="max-width:none;width:100%"></select></label>
+              <label>Compute server<select name="compute" id="replaycompute" class="run computepick" data-models="#replaymodel" style="max-width:none;width:100%"></select></label>
+              <label>Compare with model<select name="model" id="replaymodel" class="run modelpick" style="max-width:none;width:100%"></select></label>
+              <label>Only the first N reviews (optional)<input type="number" min="1" name="limit" placeholder="all"></label>
+            </div>
+            <div><button class="btn primary" type="submit">Start replay</button></div>
+            <div class="msg" id="replaymsg"></div>
+          </form>
+          <div class="tscroll" id="replaytable" style="margin-top:12px"></div>
+        </div></div>
 
-        <div class="card"><div class="hd"><h2>Reset live balances</h2></div><div class="bd">
+        <div class="card" data-group="live"><div class="hd"><h2>Reset live balances</h2></div><div class="bd">
           <p class="muted" style="margin:0 0 12px;font-size:13.5px">Same as <code>python -m trader live --reset --cash bot=amount</code>.</p>
           <form class="f" id="liveform">
             <div class="fields" id="livecash"></div><div class="fields">
@@ -791,7 +880,7 @@ const store = (k, v) => { try { if (v === undefined) return localStorage.getItem
 const SERIES = ["--series-1", "--series-2", "--series-3", "--series-4"];
 const SLEEVES = [["core", "Core (safe)", "--series-1"], ["tactical", "Tactical stocks", "--series-2"],
                  ["options", "Options", "--series-3"], ["cash", "Cash", "--neutral"]];
-const PAGE_API_VERSION = 11;   // must match trader/__init__.py API_VERSION
+const PAGE_API_VERSION = 12;   // must match trader/__init__.py API_VERSION
 async function api(p, tries = 3) {
   for (let i = 0; ; i++) {
     let r;
@@ -854,6 +943,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 // ===================================================================== loading
 async function loadRuns() {
   S.runs = await api("/api/runs");
+  try { renderBacktests(); } catch (e) {}
   try { fillReplayRuns(); } catch (e) {}
   const sel = $("#run");
   const mTag = r => (r.model && r.mode === "backtest" ? ` · ${r.model}` : "") + vTag(r);
@@ -1789,8 +1879,8 @@ $("#btform").onsubmit = async e => {
                           compute: f.use_ai.checked ? (f.compute.value || null) : null,
                           contribution: contribFrom(f)})});
   const j = await r.json();
-  $("#btmsg").textContent = r.ok ? `Started ${j.name}. Progress is shown under Running now.` : `Error: ${j.detail?.[0]?.msg || j.detail}`;
-  pollStatus();
+  $("#btmsg").textContent = r.ok ? `Started ${j.name}. Its progress is in Backtest runs.` : `Error: ${j.detail?.[0]?.msg || j.detail}`;
+  await pollStatus(); setTimeout(async () => { await loadRuns(); renderBacktests(); }, 4000);
 };
 $("#liveform").onsubmit = async e => {
   e.preventDefault(); const f = e.target;
@@ -1879,14 +1969,18 @@ function renderStatus(st, running, btRunning, finished) {
       ${j.run && !live && j.state !== "failed" && S.runs.some(r => r.name === j.run) ? `<a class="btn" style="padding:4px 10px;font-size:13px;text-decoration:none" href="/api/run/${encodeURIComponent(j.run)}/csv/trades">⬇ Trades CSV</a>` : ""}</div>
     <div class="meta"><code>${esc(j.command)}</code> · ${live ? "running for" : "took"} ${ago(j.elapsed_s)}</div>
     ${j.kind === "backtest" && live ? progBar(btProg(j.run)) : ""}
-    <div class="joblog">${esc(j.log.join("\n")) || "…"}</div>
-    <a href="/api/jobs/${encodeURIComponent(j.id)}/log" target="_blank" style="font-size:13px">Full log</a></div>`;
+    <div class="term mini" data-autobottom>${j.log.length ? logHTML(j.log, {mini: true}) : '<div class="ln"><span class="no"></span><span class="tx muted">waiting for output…</span></div>'}</div>
+    <div style="margin-top:8px"><button class="btn sm" data-log="${esc(j.id)}" data-title="${esc(j.label)}">Open full log</button></div></div>`;
   $("#runningjobs").innerHTML = running.map(j => jobHTML(j, true)).join("") +
     btRunning.map(b => `<div class="job"><div class="top"><span class="nm">Backtest ${esc(b.start)} → ${esc(b.end)}</span>
       <span class="state running">running</span><button class="btn" style="padding:4px 10px;font-size:13px" data-view="${esc(b.name)}">View results</button></div>
       <div class="meta">Started from the terminal · ${esc(b.name)}</div>${progBar(b.progress)}</div>`).join("") ||
     `<div class="muted" style="font-size:14px">Nothing running right now.</div>`;
   $("#recentjobs").innerHTML = finished.map(j => jobHTML(j, false)).join("") || `<div class="muted" style="font-size:14px;padding:6px 0">None yet.</div>`;
+  $$(".term.mini[data-autobottom]").forEach(el => el.scrollTop = el.scrollHeight);
+  const nRun = running.length + btRunning.length;
+  $("#nav-running").textContent = nRun; $("#nav-running").classList.toggle("hide", !nRun);
+  renderBacktests();
   // mirror the latest result of each command under its button
   $$("[data-out]").forEach(el => {
     const j = S.jobs.find(x => x.kind === el.dataset.out);
@@ -1911,7 +2005,202 @@ document.addEventListener("click", async e => {
     await loadRuns(); if (S.runs.some(r => r.name === vb.dataset.view)) { S.run = vb.dataset.view; store("run", S.run); $("#run").value = S.run; await loadRun(); switchTab("summary"); }
   }
 });
-$("#runpill").onclick = () => switchTab("tools");
+$("#runpill").onclick = () => { switchTab("tools"); setToolsGroup("overview"); };
+
+// ---------------------------------------------------------------- tools sub-sections
+function setToolsGroup(g) {
+  if (!$(`#toolsnav [data-group="${g}"]`)) g = "overview";
+  S.toolsGroup = g; store("toolsgroup", g);
+  $$("#toolsnav button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.group === g)));
+  $$("#toolsbody [data-group]").forEach(el => el.classList.toggle("gone", el.dataset.group !== g));
+}
+$("#toolsnav").addEventListener("click", e => { const b = e.target.closest("button[data-group]"); if (b) setToolsGroup(b.dataset.group); });
+setToolsGroup(store("toolsgroup") || "overview");
+
+// ---------------------------------------------------------------- logs
+function logKinds(lines) {
+  let tb = false;
+  return lines.map((l, i) => {
+    if (i === 0 && l.startsWith("$ ")) return "cmdline";
+    if (/^exit code:\s*0\s*$/.test(l)) return "exit0";
+    if (/^exit code:/.test(l)) return "exitn";
+    if (/^Traceback /.test(l)) { tb = true; return "err"; }
+    if (tb) { if (/^\s/.test(l)) return "err"; tb = false; return "err"; }   // the exception line closes it
+    if (/\[FAIL\]|\bERROR\b|Error:|Exception|\bfailed\b|refus|disk I\/O/i.test(l) && !/\[ok/.test(l)) return "err";
+    if (/\bWARNING\b|⚠|\[warn\]/i.test(l)) return "warn";
+    if (/^\[ok|\bok\]|✓|^Scored |Started |^Paired /.test(l)) return "ok";
+    if (/^(Final:|Results|Backtesting |== )/.test(l.trim())) return "head";
+    if (/^INFO\b/.test(l)) return "info";
+    return "";
+  });
+}
+function logHTML(lines, {mini = false, query = "", errsOnly = false} = {}) {
+  const kinds = logKinds(lines), q = query.trim().toLowerCase();
+  const rx = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
+  let out = "";
+  lines.forEach((l, i) => {
+    const k = kinds[i];
+    if (errsOnly && !["err", "warn", "exitn"].includes(k)) return;
+    if (q && !l.toLowerCase().includes(q)) return;
+    let tx = esc(l) || " ";
+    if (rx) tx = tx.replace(rx, m => `<mark>${m}</mark>`);
+    out += `<div class="ln ${k}"><span class="no">${mini ? "" : i + 1}</span><span class="tx">${tx}</span></div>`;
+  });
+  return out || `<div class="ln"><span class="no"></span><span class="tx muted">${q || errsOnly ? "No matching lines." : "Empty."}</span></div>`;
+}
+let LV = null;
+async function openLog(jid, title) {
+  closeLog();
+  const back = document.createElement("div");
+  back.className = "lv-back";
+  back.innerHTML = `<div class="lv" role="dialog" aria-modal="true" aria-label="Log: ${esc(title)}">
+    <div class="lv-h"><h3>${esc(title)}</h3><span class="state" id="lvstate"></span>
+      <button class="btn sm" data-lv="copy">Copy</button>
+      <a class="btn sm" href="/api/jobs/${encodeURIComponent(jid)}/log?download=true">Download</a>
+      <button class="btn sm" data-lv="close" aria-label="Close log">✕</button></div>
+    <div class="lv-bar"><input type="search" placeholder="Search the log" data-lv="q" aria-label="Search the log">
+      <label><input type="checkbox" data-lv="errs"> Errors &amp; warnings only</label>
+      <label><input type="checkbox" data-lv="wrap" checked> Wrap lines</label>
+      <label><input type="checkbox" data-lv="follow" checked> Follow new output</label></div>
+    <div class="term" id="lvterm"><div class="ln"><span class="no"></span><span class="tx muted">Loading…</span></div></div>
+    <div class="lv-f"><span class="counts" id="lvcounts"></span><span id="lvupd"></span></div></div>`;
+  document.body.appendChild(back);
+  document.body.style.overflow = "hidden";
+  LV = {jid, back, text: "", timer: null};
+  const term = back.querySelector("#lvterm"), opt = n => back.querySelector(`[data-lv="${n}"]`);
+  const draw = () => {
+    const lines = LV.text.replace(/\n$/, "").split("\n"), kinds = logKinds(lines);
+    const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
+    term.classList.toggle("nowrap", !opt("wrap").checked);
+    term.innerHTML = logHTML(lines, {query: opt("q").value, errsOnly: opt("errs").checked});
+    const n = t => kinds.filter(k => k === t).length;
+    back.querySelector("#lvcounts").innerHTML = `<span>${lines.length} lines</span>` +
+      (n("err") ? `<span class="loss">${n("err")} error line${n("err") === 1 ? "" : "s"}</span>` : "") + (n("warn") ? `<span style="color:var(--series-4)">${n("warn")} warning${n("warn") === 1 ? "" : "s"}</span>` : "");
+    if (opt("follow").checked && (atBottom || !LV.drawn)) term.scrollTop = term.scrollHeight;
+    LV.drawn = true;
+  };
+  const load = async () => {
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(jid)}/log`);
+      const t = await r.text();
+      if (!LV || LV.jid !== jid) return;
+      if (t !== LV.text) { LV.text = t; draw(); }
+      const job = (S.jobs || []).find(j => j.id === jid);
+      const stEl = back.querySelector("#lvstate");
+      if (job) { stEl.className = `state ${job.state}`; stEl.textContent = job.state; }
+      back.querySelector("#lvupd").textContent = (job?.running ? "Live · updates every 2 s · " : "") +
+        "fetched " + new Date().toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit", second: "2-digit"});
+      if (job?.running) LV.timer = setTimeout(load, 2000);
+    } catch (e) { if (LV) LV.timer = setTimeout(load, 4000); }
+  };
+  back.addEventListener("input", e => { if (e.target.dataset.lv) draw(); });
+  back.addEventListener("click", async e => {
+    if (e.target === back || e.target.closest('[data-lv="close"]')) return closeLog();
+    if (e.target.closest('[data-lv="copy"]')) { try { await navigator.clipboard.writeText(LV.text); e.target.textContent = "Copied"; } catch (x) {} }
+  });
+  opt("q").focus();
+  load();
+}
+function closeLog() {
+  if (!LV) return;
+  clearTimeout(LV.timer); LV.back.remove(); LV = null; document.body.style.overflow = "";
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && LV) closeLog(); });
+document.addEventListener("click", e => { const b = e.target.closest("[data-log]"); if (b) openLog(b.dataset.log, b.dataset.title || "Log"); });
+
+// ---------------------------------------------------------------- backtest runs
+let BTF = "all";
+$("#btfilter").addEventListener("click", e => { const b = e.target.closest("button[data-f]"); if (!b) return;
+  BTF = b.dataset.f; $$("#btfilter button").forEach(x => x.setAttribute("aria-pressed", String(x === b))); renderBacktests(); });
+$("#btsearch").addEventListener("input", () => renderBacktests());
+const fmtDate = d => d ? new Date(d + "T12:00:00").toLocaleDateString(undefined, {month: "short", day: "numeric", year: "numeric"}) : "?";
+const spanDays = (a, b) => a && b ? Math.round((new Date(b) - new Date(a)) / 864e5) : null;
+function btState(x) {
+  if (x.pending) return "starting";
+  if (x.live?.running || x.job?.running) return "running";
+  if (x.job?.state === "failed" && (!x.r?.status || x.r.status === "running")) return "failed";
+  if (x.r?.status === "stopped") return "stopped";
+  if (x.r?.status === "done") return "done";
+  if (x.r?.status === "running") return "interrupted";
+  return x.r?.status || "done";
+}
+function renderBacktests() {
+  const list = $("#btlist"); if (!list) return;
+  const runs = (S.runs || []).filter(r => r.mode === "backtest"), jobs = S.jobs || [], live = S.status?.backtests || [];
+  const jobFor = n => jobs.find(j => j.kind === "backtest" && j.run === n);
+  const items = [
+    ...jobs.filter(j => j.kind === "backtest" && j.running && !runs.some(r => r.name === j.run)).map(j => ({pending: true, name: j.run, job: j})),
+    ...runs.map(r => ({r, name: r.name, job: jobFor(r.name), live: live.find(b => b.name === r.name)}))];
+  items.forEach(x => x.state = btState(x));
+  const nRunning = items.filter(x => ["running", "starting"].includes(x.state)).length;
+  $("#nav-bt").textContent = nRunning; $("#nav-bt").classList.toggle("hide", !nRunning);
+  const q = ($("#btsearch").value || "").toLowerCase();
+  const shown = items.filter(x => (BTF === "all" || (BTF === "running" ? ["running", "starting"].includes(x.state) : !["running", "starting"].includes(x.state)))
+      && (!q || `${x.name} ${x.r?.model || ""} ${x.r?.compute || ""}`.toLowerCase().includes(q)))
+    .sort((a, b) => (["running", "starting"].includes(b.state) - ["running", "starting"].includes(a.state)));
+  if (!shown.length) { list.innerHTML = `<div class="empty">${items.length ? "No backtests match." : "No backtests yet. Start one with the form."}</div>`; return; }
+  list.innerHTML = shown.map(x => {
+    const r = x.r || {}, v = r.variant || {}, st = x.state, run = st === "running" || st === "starting";
+    const tags = [];
+    if (r.model) tags.push(`<span class="tag ai">🧠 ${esc(r.model)}${r.compute ? " · " + esc(r.compute) : ""}</span>`);
+    else if (!x.pending) tags.push(`<span class="tag">rules only</span>`);
+    if (r.bots?.length) { const c = [...new Set(r.bots.map(b => b.starting_cash))]; tags.push(`<span class="tag">${c.length === 1 ? money(c[0], 0) + " each" : r.bots.map(b => `${esc(b.name)} ${money(b.starting_cash, 0)}`).join(" · ")}</span>`); }
+    const cb = Object.values(r.contributions || {})[0];
+    if (cb?.amount) tags.push(`<span class="tag">+${money(cb.amount, 0)} ${esc(cb.frequency)}</span>`);
+    if (v.options === false) tags.push(`<span class="tag">no options</span>`);
+    if (v.exit_rules === "classic") tags.push(`<span class="tag">classic exits</span>`);
+    else if (v.exit_rules) tags.push(`<span class="tag">exit ${Math.round((v.trend_exit_buffer || 0) * 100)}% / ${v.trend_exit_confirm_days}d · cool-down ${v.reentry_cooldown_days}d</span>`);
+    if (r.synthetic) tags.push(`<span class="tag warn">synthetic data</span>`);
+    const p = x.live?.progress || r.progress;
+    let prog = "";
+    if (run) {
+      const f = p ? p.done / p.total : 0, eta = p && p.done ? p.elapsed_s / p.done * (p.total - p.done) : null;
+      prog = `<div class="prog" role="progressbar" aria-valuenow="${Math.round(f * 100)}" aria-valuemin="0" aria-valuemax="100"><div style="width:${(f * 100).toFixed(1)}%"></div></div>
+        <div class="pmeta">${p ? `<span><b>${Math.round(f * 100)}%</b> · day ${p.done} of ${p.total}</span><span>simulating ${esc(p.date)}</span><span>${ago(p.elapsed_s)} so far</span>${eta != null && p.done > 1 ? `<span>about ${ago(Math.round(eta))} left</span>` : ""}`
+          : `<span>${x.pending ? "Downloading prices and setting up…" : "Starting…"}</span>`}</div>`;
+    }
+    const res = r.results || {}, names = Object.keys(res);
+    let tiles = "";
+    if (names.length) {
+      const best = names.reduce((a, b) => (res[b].return > res[a].return ? b : a));
+      const clearWin = names.length > 1 && names.every(n => n === best || res[best].return - res[n].return > 1e-4);
+      tiles = `<div class="res">` + (r.bots || []).filter(b => res[b.name]).map((b, i) => { const o = res[b.name];
+        return `<div class="${clearWin && b.name === best && !run ? "win" : ""}" ${clearWin && b.name === best && !run ? 'title="Best return in this run"' : ""}><span class="k"><span class="dot-s" style="background:${css(SERIES[i % SERIES.length])}"></span>${esc(b.name)}${b.use_ai ? " · AI" : ""}</span>
+          <span class="v">${gl(o.return, pct(o.return))}</span><span class="s">${money(o.equity)} from ${money(o.deposits, 0)}${run ? " · so far" : ""}</span></div>`; }).join("") +
+        (r.bench_return != null ? `<div><span class="k"><span class="dash"></span>SPY buy &amp; hold</span><span class="v">${gl(r.bench_return, pct(r.bench_return))}</span><span class="s">same deposits${run ? " · so far" : ""}</span></div>` : "") + `</div>`;
+      if (res.ai && res.rules && !run) {
+        const d = res.ai.return - res.rules.return;
+        tiles += `<div class="pmeta"><span>AI vs rules: ${gl(d, (d >= 0 ? "+" : "−") + Math.abs(d * 100).toFixed(2) + " pts")}</span>${r.trades != null ? `<span>${r.trades} trades</span>` : ""}</div>`;
+      }
+    }
+    const when = r.start ? `${fmtDate(r.start)} → ${fmtDate(r.end)} · ${spanDays(r.start, r.end)} days` : "";
+    const acts = [];
+    if (!x.pending) acts.push(`<button class="btn sm primary" data-view="${esc(x.name)}">View results</button>`);
+    if (run && x.job) acts.push(`<button class="btn sm danger" data-stop="${esc(x.job.id)}">Stop</button>`);
+    if (x.job) acts.push(`<button class="btn sm" data-log="${esc(x.job.id)}" data-title="${esc("Backtest " + x.name)}">${run ? "Live log" : "Log"}</button>`);
+    if (!run && !x.pending) acts.push(`<a class="btn sm" href="/api/run/${encodeURIComponent(x.name)}/csv/trades">⬇ Trades CSV</a>`,
+      `<a class="btn sm" href="/api/run/${encodeURIComponent(x.name)}/export">⬇ Everything (.zip)</a>`);
+    if (!x.pending) acts.push(`<button class="btn sm" data-reuse="${esc(x.name)}" title="Fill the form with this run's settings">↺ Use these settings</button>`);
+    if (run && !x.job) acts.push(`<span class="muted" style="font-size:12.5px;align-self:center">started from the terminal</span>`);
+    return `<div class="btc ${run ? "running" : ""}"><div class="h"><span class="nm">${esc(x.name)}</span><span class="state ${st === "starting" ? "running" : st}">${st}</span><span class="when">${when}</span></div>
+      ${tags.length ? `<div class="tags">${tags.join("")}</div>` : ""}${prog}${tiles}<div class="acts">${acts.join("")}</div></div>`;
+  }).join("");
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-reuse]"); if (!b) return;
+  const r = (S.runs || []).find(x => x.name === b.dataset.reuse); if (!r) return;
+  const f = $("#btform"), v = r.variant || {};
+  f.start.value = r.start; f.end.value = r.end; f.name.value = "";
+  (r.bots || []).forEach(bt => { const el = f.elements["cash_" + bt.name]; if (el) el.value = bt.starting_cash; });
+  const c = Object.values(r.contributions || {})[0] || {amount: 0, frequency: "monthly", day: 1};
+  f.c_amount.value = c.amount || 0; f.c_frequency.value = c.frequency || "monthly"; f.c_day.value = c.day || 1; syncDay(f);
+  f.options.checked = v.options !== false; f.exit_rules.value = v.exit_rules || "current";
+  f.use_ai.checked = !!r.model; $("#btmodel").disabled = $("#btcompute").disabled = !r.model;
+  if (r.compute && [...f.compute.options].some(o => o.value === r.compute)) f.compute.value = r.compute;
+  if (r.model) { if (![...f.model.options].some(o => o.value === r.model)) f.model.insertAdjacentHTML("beforeend", `<option value="${esc(r.model)}">${esc(r.model)}</option>`); f.model.value = r.model; }
+  $("#btmsg").textContent = `Filled in from ${r.name}. Change anything (another model, say) and start.`;
+  $("#btformcard").scrollIntoView({behavior: "smooth", block: "start"});
+});
 
 // ===================================================================== wiring
 $("#run").onchange = e => { S.run = e.target.value; store("run", S.run); S.range = "ALL"; loadRun().then(renderLiveStrip);

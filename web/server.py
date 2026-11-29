@@ -121,9 +121,32 @@ def runs():
                         "end_date": _meta(con, "end_date"), "fwd_status": _meta(con, "status"),
                         "model": _meta(con, "model"), "variant": _meta(con, "variant"), "compute": _meta(con, "compute"),
                         "prompts": _prompt_count(con),
-                        "status": _meta(con, "status"), "modified": p.stat().st_mtime})
+                        "status": _meta(con, "status"), "modified": p.stat().st_mtime,
+                        **(_bt_brief(con) if _meta(con, "mode") == "backtest" else {})})
         except Exception:
             continue
+    return out
+
+
+def _bt_brief(con) -> dict:
+    """What a backtest card needs without loading the whole run: progress, final returns, settings."""
+    out = {"progress": _meta(con, "progress"), "pid": _meta(con, "pid")}
+    try:
+        bots = _rows(con, "SELECT name, use_ai, starting_cash, model FROM bots ORDER BY use_ai, name")
+        out["bots"], res, bench = [], {}, None
+        for b in bots:
+            eq = _eq_rows(con, b["name"], b["starting_cash"])
+            out["bots"].append({"name": b["name"], "use_ai": bool(b["use_ai"]), "starting_cash": b["starting_cash"]})
+            if eq:
+                last = eq[-1]
+                res[b["name"]] = {"return": last["twr"] - 1, "equity": last["equity"], "deposits": last["deposits"]}
+                if bench is None and last["benchmark"] is not None:
+                    bench = _bench_twr(eq)[-1] - 1
+        out["results"], out["bench_return"] = res, bench
+        tr = con.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        out["trades"] = tr
+    except Exception:
+        pass
     return out
 
 
@@ -596,11 +619,13 @@ def stop_job(jid: str):
 
 
 @app.get("/api/jobs/{jid}/log")
-def job_log(jid: str):
+def job_log(jid: str, download: bool = False):
     try:
-        return PlainTextResponse(jobs_mod.full_log(jid))
+        text = jobs_mod.full_log(jid)
     except KeyError:
         raise HTTPException(404, "no such job")
+    hdr = {"Content-Disposition": f'attachment; filename="{jid}.log"'} if download else {}
+    return PlainTextResponse(text, headers=hdr)
 
 
 @app.get("/api/status")
