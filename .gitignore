@@ -1,0 +1,38 @@
+# --- runtime data: databases, keys, logs, settings (never commit) ---
+runs/
+data_cache/
+deploy/
+config.local.yaml
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.key
+*.pem
+.env
+.env.*
+
+# compute node state, if AT_NODE_HOME is ever pointed inside the repo
+ai-trader-node/
+computenode/service/
+
+# launchd files written by install-schedule --print-only / install-dashboard
+scripts/*.plist
+
+# --- python / tooling ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.tmp
+
+# --- editors / OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

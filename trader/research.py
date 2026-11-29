@@ -1,0 +1,422 @@
+"""AI research desk: the model looks things up, then writes an opinion per ticker.
+
+Flow for one check:
+  1. A baseline packet is gathered for every focus ticker (recent headlines, earnings date,
+     price stats) plus a market overview, so the model always has something to work with.
+  2. The model can dig deeper with tools (news search, analyst actions, more headlines...)
+     within a budget of tool calls. Ollama tool calling; if the model doesn't use tools,
+     the baseline packet still carries the research.
+  3. It writes structured opinions: bullish / neutral / bearish + conviction, reasons, risks,
+     next catalyst, and, given its previous opinion, whether and why it changed its mind.
+
+Live and preview only: free news sources don't keep historical archives, so a backtest
+can't know what the news said on a past date. Opinions are stored, so the history builds
+up from the first live run, and they're graded against later price moves.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import re
+import time
+
+import numpy as np
+
+from . import compute
+from .llm import sampling
+
+log = logging.getLogger(__name__)
+TICKER_RE = re.compile(r"^[A-Z0-9.^=\-]{1,12}$")
+MARKET = "_MARKET"
+
+
+# ===========================================================================
+# data sources (all read-only, all fail soft, cached per research run)
+class Sources:
+    def __init__(self, md, as_of, lookback_days: int = 7):
+        self.md, self.as_of = md, as_of
+        self.lookback = lookback_days
+        self.cache: dict = {}
+
+    def _c(self, key, fn):
+        if key not in self.cache:
+            try:
+                self.cache[key] = fn()
+            except Exception as e:  # network hiccup, delisted symbol, API change...
+                self.cache[key] = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
+        return self.cache[key]
+
+    @staticmethod
+    def _yf():
+        import yfinance as yf
+        return yf
+
+    # -- tools ---------------------------------------------------------------
+    def get_news(self, ticker: str, limit: int = 6) -> dict:
+        ticker = ticker.upper()
+        limit = max(1, min(int(limit or 6), 10))
+
+        def f():
+            items = self._yf().Ticker(ticker).get_news(count=limit + 4) or []
+            return {"ticker": ticker, "articles": _articles(items, self.lookback)[:limit]}
+        return self._c(("news", ticker, limit), f)
+
+    def search_news(self, query: str, limit: int = 6) -> dict:
+        query = str(query)[:80]
+        limit = max(1, min(int(limit or 6), 10))
+
+        def f():
+            s = self._yf().Search(query, max_results=1, news_count=limit + 4, raise_errors=False)
+            return {"query": query, "articles": _articles(s.news or [], self.lookback)[:limit]}
+        return self._c(("search", query.lower(), limit), f)
+
+    def get_earnings(self, ticker: str) -> dict:
+        ticker = ticker.upper()
+
+        def f():
+            cal = self._yf().Ticker(ticker).calendar or {}
+            dates = cal.get("Earnings Date") or []
+            nxt = None
+            today = _day(self.as_of)
+            for d in dates:
+                d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
+                if d >= today:
+                    nxt = d
+                    break
+            out = {"ticker": ticker, "next_earnings": nxt.isoformat() if nxt else None,
+                   "days_until": (nxt - today).days if nxt else None}
+            for k in ("Earnings Average", "Revenue Average", "Ex-Dividend Date"):
+                if cal.get(k) is not None:
+                    out[k.lower().replace(" ", "_")] = str(cal[k])
+            return out
+        return self._c(("earn", ticker), f)
+
+    def get_analyst_actions(self, ticker: str, days: int = 30) -> dict:
+        ticker = ticker.upper()
+
+        def f():
+            df = self._yf().Ticker(ticker).upgrades_downgrades
+            if df is None or len(df) == 0:
+                return {"ticker": ticker, "actions": []}
+            df = df.reset_index()
+            date_col = next((c for c in df.columns if "date" in str(c).lower()), df.columns[0])
+            cutoff = np.datetime64(_day(self.as_of) - dt.timedelta(days=int(days)))
+            df = df[df[date_col].values.astype("datetime64[D]") >= cutoff].head(10)
+            acts = [{"date": str(r[date_col])[:10], "firm": r.get("Firm"), "action": r.get("Action"),
+                     "from": r.get("FromGrade"), "to": r.get("ToGrade")} for _, r in df.iterrows()]
+            return {"ticker": ticker, "actions": acts}
+        return self._c(("analyst", ticker, days), f)
+
+    def get_price_stats(self, ticker: str) -> dict:
+        ticker = ticker.upper()
+
+        def f():
+            from .strategy import signals
+            if self.md.has(ticker):
+                s = signals(self.md, ticker, self.as_of)
+                if s:
+                    h = self.md.history(ticker, self.as_of, 6)
+                    s["ret_5d"] = round(float(h.iloc[-1] / h.iloc[0] - 1), 4) if len(h) >= 2 else None
+                    return {"ticker": ticker, **s}
+            h = self._yf().Ticker(ticker).history(period="6mo", auto_adjust=True)["Close"].dropna()
+            if len(h) < 2:
+                return {"ticker": ticker, "error": "no price history"}
+            px = float(h.iloc[-1])
+            return {"ticker": ticker, "price": round(px, 2),
+                    "ret_1d": round(px / float(h.iloc[-2]) - 1, 4),
+                    "ret_5d": round(px / float(h.iloc[-6]) - 1, 4) if len(h) > 6 else None,
+                    "ret_1m": round(px / float(h.iloc[-22]) - 1, 4) if len(h) > 22 else None,
+                    "pct_from_6m_high": round(px / float(h.max()) - 1, 4)}
+        return self._c(("price", ticker), f)
+
+    def get_market_overview(self) -> dict:
+        def f():
+            out = {}
+            for sym, name in (("SPY", "S&P 500"), ("QQQ", "Nasdaq-100"), ("IWM", "Russell 2000")):
+                p = self.get_price_stats(sym)
+                out[name] = {k: p.get(k) for k in ("ret_1d", "ret_5d", "ret_1m", "ret_3m", "price_vs_sma200")
+                             if p.get(k) is not None}
+                if p.get("price") and p.get("sma200"):
+                    out[name]["above_200d_avg"] = p["price"] > p["sma200"]
+            for sym, name in (("^VIX", "VIX (fear gauge)"), ("^TNX", "10y Treasury yield x10")):
+                try:
+                    h = self._yf().Ticker(sym).history(period="1mo")["Close"].dropna()
+                    out[name] = {"level": round(float(h.iloc[-1]), 2),
+                                 "change_5d": round(float(h.iloc[-1] - h.iloc[-6]), 2) if len(h) > 6 else None}
+                except Exception as e:
+                    out[name] = {"error": str(e)[:80]}
+            out["headlines"] = self.search_news("stock market today", 6).get("articles", [])
+            return out
+        return self._c(("market",), f)
+
+
+def _day(as_of) -> dt.date:
+    import pandas as pd
+    return pd.Timestamp(as_of).date()
+
+
+def _articles(items, lookback_days: int) -> list[dict]:
+    """Normalize yfinance news items (old and new formats); drop stale ones."""
+    out, cutoff = [], time.time() - lookback_days * 86400
+    for it in items:
+        c = it.get("content", it) if isinstance(it, dict) else {}
+        title = c.get("title")
+        if not title:
+            continue
+        ts = None
+        if c.get("pubDate"):
+            try:
+                ts = dt.datetime.fromisoformat(str(c["pubDate"]).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+        elif c.get("providerPublishTime"):
+            ts = float(c["providerPublishTime"])
+        if ts and ts < cutoff:
+            continue
+        prov = c.get("provider") or {}
+        url = (c.get("canonicalUrl") or {}).get("url") or (c.get("clickThroughUrl") or {}).get("url") or c.get("link")
+        out.append({"title": title[:200],
+                    "publisher": prov.get("displayName") if isinstance(prov, dict) else c.get("publisher"),
+                    "published": dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else None,
+                    "summary": (c.get("summary") or c.get("description") or "")[:280] or None,
+                    "url": url})
+    return out
+
+
+# ===========================================================================
+# tool schema for Ollama
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "get_news", "description": "Recent news headlines (with summaries) for one ticker.",
+        "parameters": {"type": "object", "properties": {
+            "ticker": {"type": "string"}, "limit": {"type": "integer", "description": "1-10"}}, "required": ["ticker"]}}},
+    {"type": "function", "function": {
+        "name": "search_news", "description": "Search recent financial news by topic, e.g. 'Fed rate decision' or 'AI chip export rules'.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "get_earnings", "description": "Next earnings date (and how many days away) for a ticker.",
+        "parameters": {"type": "object", "properties": {"ticker": {"type": "string"}}, "required": ["ticker"]}}},
+    {"type": "function", "function": {
+        "name": "get_analyst_actions", "description": "Analyst upgrades/downgrades in the last 30 days for a ticker.",
+        "parameters": {"type": "object", "properties": {"ticker": {"type": "string"}}, "required": ["ticker"]}}},
+    {"type": "function", "function": {
+        "name": "get_price_stats", "description": "Price trend stats for any ticker: returns over 1d/5d/1m/3m, RSI, moving averages.",
+        "parameters": {"type": "object", "properties": {"ticker": {"type": "string"}}, "required": ["ticker"]}}},
+]
+
+RESEARCH_PROMPT = """You are the research analyst for a small, conservative paper-trading account.
+Before the trading checks, you research the tickers in focus and the overall market, then write an
+opinion on each one: bullish, neutral or bearish, with a conviction from 0 to 1.
+
+How to work:
+- You already have a baseline packet (market overview, recent headlines, earnings dates, price stats).
+- Use your tools to dig into what matters: a big move, a headline you need context for, an upcoming
+  earnings date, analyst changes, a macro theme. You have a budget of {budget} tool calls; spend them on
+  the questions that could change an opinion. Don't repeat calls you already made.
+- Prefer news from the last few days. Note when something is old or already priced in.
+- Use only what the tools return. Never invent headlines, numbers, or events.
+- When you've finished researching, reply with the single word DONE."""
+
+FINAL_PROMPT = """Now write your research notes as JSON.
+For each focus ticker (and any other ticker you researched), give your stance, conviction, a 1-2 sentence
+summary, key points, risks, and the next catalyst if any. You are shown your PREVIOUS opinion on each
+ticker: set changed_from_last=true only if the stance changed, and explain why in change_reason
+(what new information moved you). It's fine, and often right, to keep an opinion.
+Conviction is how strongly the evidence supports the stance (be calibrated: most should be 0.3-0.7).
+Cite sources by headline title in "sources". Also give an overall market stance (risk_on / neutral /
+risk_off) with the main themes.
+Be brief: summary 1-2 sentences, at most 3 key points and 2 risks, each a short phrase."""
+
+NOTES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "market": {"type": "object", "properties": {
+            "stance": {"type": "string", "enum": ["risk_on", "neutral", "risk_off"]},
+            "summary": {"type": "string"},
+            "themes": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+            "changed_from_last": {"type": "boolean"}, "change_reason": {"type": "string"}},
+            "required": ["stance", "summary", "themes", "changed_from_last", "change_reason"]},
+        "tickers": {"type": "array", "items": {"type": "object", "properties": {
+            "ticker": {"type": "string"},
+            "stance": {"type": "string", "enum": ["bullish", "neutral", "bearish"]},
+            "conviction": {"type": "number"},
+            "summary": {"type": "string"},
+            "key_points": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+            "risks": {"type": "array", "items": {"type": "string"}, "maxItems": 2},
+            "next_catalyst": {"type": "string"},
+            "changed_from_last": {"type": "boolean"},
+            "change_reason": {"type": "string"},
+            "sources": {"type": "array", "items": {"type": "string"}, "maxItems": 2}},
+            "required": ["ticker", "stance", "conviction", "summary", "key_points", "risks", "next_catalyst",
+                         "changed_from_last", "change_reason", "sources"]}},
+    },
+    "required": ["market", "tickers"],
+}
+
+
+# ===========================================================================
+def focus_tickers(cfg, md, as_of, portfolios, limit: int) -> list[str]:
+    """What to research: holdings in the risk sleeves first, then the most active watchlist names."""
+    from .strategy import signals
+    held, seen = [], set()
+    for pf in portfolios:
+        for p in pf.positions.values():
+            u = p.key.split()[0]
+            if p.bucket != "core" and u not in seen:
+                held.append(u)
+                seen.add(u)
+    cands = []
+    for sym in set(cfg["tactical"]["watchlist"]) | set(cfg["options"]["watchlist"]):
+        if sym in seen or not md.has(sym):
+            continue
+        s = signals(md, sym, as_of)
+        if s:
+            # biggest trend + biggest recent move = most likely to produce a trade or need a view
+            cands.append((abs(s["ret_3m"]) + 2 * abs(s.get("ret_1d") or 0), sym))
+    cands.sort(reverse=True)
+    out = held + [s for _, s in cands]
+    return out[:max(limit, len(held))]
+
+
+def baseline_packet(src: Sources, tickers: list[str]) -> dict:
+    pk = {"market": src.get_market_overview(), "tickers": {}}
+    for t in tickers:
+        news = src.get_news(t, 3)
+        pk["tickers"][t] = {
+            "price": {k: v for k, v in src.get_price_stats(t).items()
+                      if k in ("price", "ret_1d", "ret_5d", "ret_1m", "ret_3m", "rsi14", "pct_from_52w_high", "error")},
+            "earnings": {k: v for k, v in src.get_earnings(t).items() if k in ("next_earnings", "days_until")},
+            "headlines": [{k: a[k] for k in ("title", "publisher", "published") if a.get(k)}
+                          for a in news.get("articles", [])],
+        }
+    return pk
+
+
+class ResearchDesk:
+    def __init__(self, ai_cfg: dict, rcfg: dict):
+        self.ai, self.r = ai_cfg, rcfg
+        self.model = ai_cfg["model"]
+
+    def _chat(self, messages, tools=None, fmt=None):
+        body = {"model": self.model, "messages": messages, "think": False,
+                "options": {**sampling(self.ai, 0.2), "num_ctx": int(self.r.get("num_ctx", 16384))}}
+        if tools:
+            body["tools"] = tools
+        if fmt:
+            body["format"] = fmt
+        # streaming: only fails if the model goes silent for read_timeout_s, or the call runs past deadline_s
+        return compute.chat(body, float(self.r.get("read_timeout_s", 180)),
+                            float(self.r.get("call_deadline_s", 600)), server=self.ai.get("compute"))
+
+    def run(self, src: Sources, tickers: list[str], previous: dict, budget: int, check_label: str) -> dict:
+        t0 = time.time()
+        trail, err = [], None
+        packet = baseline_packet(src, tickers)
+        prev_view = {t: previous.get(t) for t in tickers + [MARKET] if previous.get(t)}
+        user = (f"Check: {check_label}. Date: {_day(src.as_of)}.\n"
+                f"Focus tickers: {', '.join(tickers)}\n\n"
+                f"Your previous opinions (may be empty on the first run):\n{json.dumps(prev_view, default=str)}\n\n"
+                f"Baseline packet:\n{json.dumps(packet, default=str)}")
+        messages = [{"role": "system", "content": RESEARCH_PROMPT.format(budget=budget)},
+                    {"role": "user", "content": user}]
+        calls = 0
+        try:
+            while calls < budget:
+                msg = self._chat(messages, tools=TOOLS)
+                tcs = msg.get("tool_calls") or []
+                messages.append({"role": "assistant", "content": msg.get("content", ""), "tool_calls": tcs})
+                if not tcs:
+                    break
+                for tc in tcs[: max(0, budget - calls)]:
+                    fn = tc.get("function", {})
+                    name, args = fn.get("name"), fn.get("arguments") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = {}
+                    result = self._exec(src, name, args)
+                    calls += 1
+                    trail.append({"tool": name, "args": args,
+                                  "ok": "error" not in result,
+                                  "items": len(result.get("articles", result.get("actions", [])) or [])})
+                    messages.append({"role": "tool", "tool_name": name, "name": name,
+                                     "content": json.dumps(result, default=str)[:6000]})
+        except Exception as e:   # the lookup phase failed: still try to write notes from the baseline packet
+            err = f"lookups stopped early: {type(e).__name__}: {e}"
+            log.warning("research %s", err)
+        # Write notes in small batches. Each batch reuses the same conversation prefix (Ollama caches it),
+        # so it's quick to start and short to write; one slow batch can't sink the rest.
+        batch = max(1, int(self.r.get("notes_batch", 4)))
+        groups = [tickers[i:i + batch] for i in range(0, len(tickers), batch)] or [[]]
+        notes, failed = {"market": None, "tickers": []}, []
+        deadline = t0 + float(self.r.get("total_deadline_s", 1200))
+        for i, grp in enumerate(groups):
+            if time.time() > deadline:
+                failed.append(f"{', '.join(grp)} (out of time)")
+                continue
+            ask = FINAL_PROMPT + (f"\n\nWrite notes ONLY for these tickers this time: {', '.join(grp)}."
+                                  if grp else "") + (" Include the market view." if i == 0 else
+                                                     " Repeat your market view in one short sentence.")
+            try:
+                part = json.loads(self._chat(messages + [{"role": "user", "content": ask}], fmt=NOTES_SCHEMA)["content"])
+                if notes["market"] is None and part.get("market"):
+                    notes["market"] = part["market"]
+                notes["tickers"] += [n for n in part.get("tickers", []) if str(n.get("ticker", "")).upper() in grp]
+            except Exception as e:
+                failed.append(f"{', '.join(grp)} ({type(e).__name__})")
+                log.warning("research notes for %s failed: %s", grp, e)
+        if failed:
+            msg = "notes failed for: " + "; ".join(failed)
+            err = f"{err}; {msg}" if err else msg
+        if not notes["tickers"] and not notes["market"]:
+            notes = None
+        return {"notes": _clean(notes) if notes else None, "trail": trail, "error": err, "partial": bool(notes and err),
+                "latency_s": round(time.time() - t0, 1), "tickers": tickers, "tool_calls": calls,
+                "packet": packet}
+
+    @staticmethod
+    def _exec(src: Sources, name: str, args: dict) -> dict:
+        t = str(args.get("ticker", "")).upper().strip()
+        if name in ("get_news", "get_earnings", "get_analyst_actions", "get_price_stats") and not TICKER_RE.match(t):
+            return {"error": f"invalid ticker '{t}'"}
+        if name == "get_news":
+            return src.get_news(t, args.get("limit", 6))
+        if name == "search_news":
+            return src.search_news(args.get("query", ""))
+        if name == "get_earnings":
+            return src.get_earnings(t)
+        if name == "get_analyst_actions":
+            return src.get_analyst_actions(t)
+        if name == "get_price_stats":
+            return src.get_price_stats(t)
+        return {"error": f"unknown tool {name}"}
+
+
+def _clean(notes: dict) -> dict:
+    out = {"market": notes.get("market") or {}, "tickers": []}
+    seen = set()
+    for n in notes.get("tickers", []):
+        t = str(n.get("ticker", "")).upper().strip()
+        if not TICKER_RE.match(t) or t in seen:
+            continue
+        seen.add(t)
+        n["ticker"] = t
+        n["stance"] = n.get("stance") if n.get("stance") in ("bullish", "neutral", "bearish") else "neutral"
+        try:
+            n["conviction"] = min(max(float(n.get("conviction", 0.5)), 0.0), 1.0)
+        except (TypeError, ValueError):
+            n["conviction"] = 0.5
+        out["tickers"].append(n)
+    return out
+
+
+def for_reviewer(notes: dict | None, tickers: set[str]) -> dict | None:
+    """Compact research context for the trade reviewer: market view + notes on the tickers in play."""
+    if not notes:
+        return None
+    return {"market": notes.get("market"),
+            "notes": [{k: n.get(k) for k in ("ticker", "stance", "conviction", "summary", "risks", "next_catalyst",
+                                             "changed_from_last", "change_reason")}
+                      for n in notes.get("tickers", []) if n["ticker"] in tickers]}

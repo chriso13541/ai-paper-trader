@@ -1,0 +1,132 @@
+"""Market data: yfinance (real) or synthetic (offline testing).
+
+Everything downstream asks for data "as of" a date, so a backtest can never
+peek at tomorrow's prices.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import logging
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+log = logging.getLogger(__name__)
+
+WARMUP_DAYS = 420  # calendar days of history before start, for SMA200 etc.
+
+
+class MarketData:
+    def __init__(self, closes: pd.DataFrame, live: bool = False):
+        closes = closes.sort_index()
+        closes.index = pd.to_datetime(closes.index).tz_localize(None).normalize()
+        self.closes = closes.ffill()
+        self.live = live
+
+    # -- constructors -----------------------------------------------------
+    @classmethod
+    def from_yfinance(cls, symbols, start: str, end: str | None = None,
+                      cache_dir: Path | None = None, live: bool = False) -> "MarketData":
+        import yfinance as yf
+
+        fetch_start = (pd.Timestamp(start) - pd.Timedelta(days=WARMUP_DAYS)).date()
+        fetch_end = (pd.Timestamp(end) + pd.Timedelta(days=1)).date() if end else None
+        cache = None
+        if cache_dir and not live:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.md5(",".join(sorted(symbols)).encode()).hexdigest()[:8]
+            key = f"closes_{fetch_start}_{fetch_end}_{digest}.csv"
+            cache = cache_dir / key
+            if cache.exists():
+                log.info("loading cached prices %s", cache.name)
+                return cls(pd.read_csv(cache, index_col=0, parse_dates=True), live=live)
+
+        log.info("downloading %d symbols from yfinance...", len(symbols))
+        raw = yf.download(list(symbols), start=fetch_start, end=fetch_end,
+                          auto_adjust=True, progress=False, group_by="column", threads=True)
+        closes = (raw["Close"] if isinstance(raw.columns, pd.MultiIndex)
+                  else raw[["Close"]].rename(columns={"Close": list(symbols)[0]}))
+        if not isinstance(closes, pd.DataFrame):
+            closes = closes.to_frame(symbols[0])
+        missing = [s for s in symbols if s not in closes.columns or closes[s].dropna().empty]
+        if missing:
+            log.warning("no data for: %s (they will be skipped)", ", ".join(missing))
+        closes = closes.dropna(how="all")
+        if cache is not None:
+            closes.to_csv(cache)
+        return cls(closes, live=live)
+
+    @classmethod
+    def synthetic(cls, symbols, start: str, end: str, seed: int = 7) -> "MarketData":
+        """Correlated random walks. Only for testing the plumbing offline."""
+        rng = np.random.default_rng(seed)
+        idx = pd.bdate_range(pd.Timestamp(start) - pd.Timedelta(days=WARMUP_DAYS), end)
+        n = len(idx)
+        market = rng.normal(0.0003, 0.010, n)
+        out = {}
+        for s in symbols:
+            beta = rng.uniform(0.2, 1.6)
+            drift = rng.normal(0.0002, 0.0004)
+            idio = rng.uniform(0.004, 0.025)
+            if s in ("SGOV",):
+                rets = np.full(n, 0.04 / 252)
+            elif s in ("BND",):
+                rets = rng.normal(0.00012, 0.003, n)
+            else:
+                rets = drift + beta * market + rng.normal(0, idio, n)
+            start_px = rng.uniform(15, 400)
+            out[s] = start_px * np.exp(np.cumsum(rets))
+        return cls(pd.DataFrame(out, index=idx))
+
+    # -- queries ----------------------------------------------------------
+    def has(self, symbol: str) -> bool:
+        return symbol in self.closes.columns and not self.closes[symbol].dropna().empty
+
+    def history(self, symbol: str, as_of, n: int | None = None) -> pd.Series:
+        s = self.closes[symbol].loc[: pd.Timestamp(as_of)].dropna()
+        return s.iloc[-n:] if n else s
+
+    def price(self, symbol: str, as_of) -> float | None:
+        if not self.has(symbol):
+            return None
+        s = self.history(symbol, as_of)
+        return float(s.iloc[-1]) if len(s) else None
+
+    def trading_days(self, start, end=None) -> list[pd.Timestamp]:
+        idx = self.closes.index
+        idx = idx[idx >= pd.Timestamp(start)]
+        if end:
+            idx = idx[idx <= pd.Timestamp(end)]
+        return list(idx)
+
+    def last_date(self) -> pd.Timestamp:
+        return self.closes.index[-1]
+
+
+def recent_news(symbol: str, limit: int = 3) -> list[str]:
+    """Latest headlines from yfinance (live mode only). Never raises."""
+    try:
+        import yfinance as yf
+
+        items = yf.Ticker(symbol).news or []
+        heads = []
+        for it in items[:limit]:
+            c = it.get("content", it)
+            title = c.get("title")
+            if title:
+                pub = c.get("pubDate") or c.get("providerPublishTime") or ""
+                heads.append(f"{title} ({str(pub)[:10]})" if pub else title)
+        return heads
+    except Exception as e:  # network hiccups shouldn't kill a run
+        log.debug("news fetch failed for %s: %s", symbol, e)
+        return []
+
+
+def today_et() -> dt.date:
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("America/New_York")).date()
+    except Exception:
+        return dt.date.today()

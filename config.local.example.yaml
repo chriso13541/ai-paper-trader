@@ -1,0 +1,15 @@
+# Copy to config.local.yaml and edit. It's merged on top of config.yaml and git-ignored, so your
+# machine's own settings never end up in the repo. Only list what you change: nested sections merge
+# key by key, lists replace the whole list.
+
+dashboard:
+  allow:
+    - 192.168.1.10            # your Caddy / reverse proxy box (plus localhost, always allowed)
+
+# starting_cash: 1000
+# contributions: {amount: 300, frequency: monthly, day: 1}
+
+# compute:                    # usually managed from the dashboard instead (saved in runs/settings.json)
+#   servers:
+#     - name: macbook
+#       url: http://192.168.1.20:11500

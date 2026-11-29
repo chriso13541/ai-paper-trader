@@ -1,0 +1,162 @@
+# Shared defaults (committed to git). Put this machine's own settings in config.local.yaml:
+# it's merged on top and git-ignored. See config.local.example.yaml.
+# ---------------------------------------------------------------------------
+# ai-paper-trader configuration
+# Everything here is PAPER money. No real orders are ever placed.
+# ---------------------------------------------------------------------------
+
+starting_cash: 10000          # default dollars per bot (override per bot below, with --cash, or from the dashboard)
+benchmark: SPY                # buy-and-hold comparison line on the dashboard
+
+# Recurring contributions ("free cash" added on a schedule, like part of a paycheck).
+# Deposits are NOT counted as gains: returns are time-weighted, and the SPY benchmark
+# "buys" with every contribution too. New cash is invested into the core ETFs at the next check.
+contributions:
+  amount: 0                   # dollars per period; 0 = off. e.g. 300
+  frequency: monthly          # monthly | biweekly | weekly
+  day: 1                      # day of month for monthly (1-28 recommended)
+
+# Bots run side by side on the same data with the same starting cash,
+# so you can see whether the AI review actually adds anything.
+bots:
+  - name: rules               # pure algorithm, no AI
+    use_ai: false
+    # starting_cash: 10000    # optional per-bot override
+  - name: ai                  # same algorithm, every trade reviewed by the LLM
+    use_ai: true
+    # starting_cash: 10000
+    # model: qwen3.5:9b       # optional: this bot's own reviewer model (default: ai.model below)
+  # Want to A/B test models? Add another AI bot with a different model, e.g.:
+  # - name: ai-gemma
+  #   use_ai: true
+  #   model: gemma4:12b
+
+# How the account is split. Buckets are targets as a fraction of equity.
+buckets:
+  core: 0.60                  # "safe bets": broad ETFs, bonds, T-bills
+  tactical: 0.25              # trend-following single stocks
+  options: 0.10               # defined-risk long calls/puts only
+  # whatever is left (here 5%) stays as cash
+
+core:
+  targets:                    # weights INSIDE the core bucket (must sum to 1)
+    VTI: 0.40                 # total US stock market
+    BND: 0.25                 # total bond market
+    SGOV: 0.25                # 0-3 month T-bills (basically cash that earns yield)
+    GLD: 0.10                 # gold
+  rebalance_drift: 0.05       # rebalance when any holding is 5 pts off target
+
+tactical:
+  watchlist: [AAPL, MSFT, NVDA, AMZN, GOOGL, META, AMD, AVGO, COST, JPM, LLY, XOM]
+  max_positions: 5
+  max_position_pct: 0.06      # of total equity
+  trailing_stop: 0.10         # sell if price falls 10% from its high since entry
+  min_momentum_3m: 0.03       # needs at least +3% over ~63 trading days
+  # Trend-break exit: sell when the price closes below its 50-day average. Selling on the very
+  # first close below it caused lots of small whipsaw losses, so by default it now needs:
+  trend_exit_buffer: 0.03     # price at least 3% below the 50-day avg (0 = the original rule)
+  trend_exit_confirm_days: 2  # ...for this many closes in a row (1 = the original rule)
+  reentry_cooldown_days: 10   # after selling a stock, wait this many calendar days before buying it again (0 = off)
+
+options:
+  enabled: true               # false = never open options (existing ones still exit normally)
+  min_account: 0              # only open options when the account is worth at least this much ($)
+                              # e.g. 5000. Below it, the options slice just stays in cash.
+  watchlist: [SPY, QQQ, AMD, PLTR, SOFI, F, INTC, RKLB, MU, IWM]
+  max_positions: 3
+  max_premium_pct: 0.03       # max $ at risk per contract trade, as fraction of equity
+  min_dte: 30                 # buy 30-60 days to expiry
+  max_dte: 60
+  max_otm: 0.08               # strike at most 8% out of the money
+  take_profit: 1.00           # close at +100%
+  stop_loss: 0.50             # close at -50%
+  close_dte: 7                # close anything with 7 days or fewer left
+  allow_puts: true            # bearish puts on names in a confirmed downtrend
+
+risk:                         # hard limits. The AI cannot override these.
+  max_daily_trades: 8
+  min_cash_pct: 0.02
+  max_drawdown_halt: 0.25     # stop opening new positions if down 25% from peak
+  equity_slippage_bps: 5
+  option_spread_pct: 0.04     # backtest: assume you pay 2% over mid, sell 2% under
+  option_fee_per_contract: 0.65
+  fractional_shares: true
+
+compute:
+  # The machines that run the AI models. Add them from the dashboard (Tools -> Compute servers) or
+  # `python -m trader compute add NAME http://IP:11500` - they're saved in runs/settings.json, so this
+  # list can stay empty. Each machine runs the compute node from this repo (computenode/) next to
+  # Ollama: requests and answers are signed with Ed25519 keys, trusted on first use (TOFU).
+  # Live checks use the ACTIVE server; switch it from the dashboard, no restart needed.
+  fallback: true              # if the chosen server is unreachable, use another one that has the same model
+  servers: []
+  # servers:                  # optional: pre-list servers here instead (paired on first contact)
+  #   - name: macbook
+  #     url: http://192.168.1.217:11500
+  #     note: M1 MacBook Pro, 16 GB
+  #   - name: local-ollama     # kind: ollama = a bare Ollama URL, NO authentication (same machine only)
+  #     kind: ollama
+  #     url: http://127.0.0.1:11434
+
+ai:
+  model: qwen3:8b             # research, plans, and any AI bot without its own model.
+                              # Recommended on a 16GB M1: qwen3.5:9b (run `ollama pull qwen3.5:9b` first)
+  temperature: 0.0            # 0 = same inputs give the same answer (reproducible, auditable)
+  seed: 42                    # fixed seed, also for reproducibility
+  min_confidence: 0.0         # approvals with confidence below this are treated as rejects (0 = off, e.g. 0.75)
+  log_prompts: true           # save the exact prompt + raw response of every trade review (reviews table / export)
+  timeout_s: 180              # seconds of model SILENCE before giving up (responses stream, so slow is fine)
+  deadline_s: 600             # cap on a whole review/plan call
+  allow_early_close: true     # AI may suggest closing existing positions (risk-reducing only)
+  # AI can only approve, shrink or reject the algorithm's proposals.
+  # It can never enlarge a trade or invent a new one.
+  anonymize_in_backtest: true # hide tickers/dates from the model to reduce hindsight bias
+  narrate: true               # after every live check, the LLM writes a plain-English plan for each bot
+  narrate_in_backtest: false  # adds 1 LLM call per bot per decision day - slow, off by default
+
+dashboard:
+  host: 0.0.0.0               # listen on the network...
+  port: 8050
+  workers: 2                  # separate web processes; the bots/AI always run in their own processes
+  allow: []                   # ...but only answer these (plus localhost). Put your reverse proxy's IP
+                              # in config.local.yaml (see config.local.example.yaml), not here.
+
+research:
+  # Before the AI reviews trades, it researches: headlines, news search, earnings dates, analyst
+  # actions, market overview. It writes a bullish/neutral/bearish opinion per ticker and says
+  # when and why it changes its mind. Live checks + previews only (no historical news archive).
+  enabled: true
+  full_checks: ["10:00"]      # deep research at these checks; other checks do a quick update
+  max_tool_calls_full: 8      # lookups the model may make (each is a few seconds + model time)
+  max_tool_calls_update: 3
+  focus_max_tickers: 8        # holdings + most active watchlist names (fewer = faster)
+  news_lookback_days: 7
+  num_ctx: 16384              # context window for research (8B model on 16GB: fine)
+  notes_batch: 4              # opinions are written this many tickers at a time (smaller = never times out)
+  read_timeout_s: 180         # fail only if the model goes completely silent this long
+  call_deadline_s: 600        # cap on any single model call
+  total_deadline_s: 1200      # cap on the whole research step (then trading goes ahead without it)
+
+backtest:
+  start: "2023-01-01"
+  end: "2025-12-31"
+  decide_every_days: 5        # run the strategy weekly (keeps LLM backtests tractable)
+  risk_free_rate: 0.04
+  options: true               # false = no options trading in backtests (simulated option prices are rough)
+  exit_rules: current         # current = the tactical settings above; classic = original exit rules
+                              # (sell on the first close below the 50-day avg, no re-entry cool-down)
+
+live:
+  # Checks per trading day, America/New_York time. Each check marks positions to
+  # market, runs stops, looks for entries, and (for the ai bot) asks the LLM.
+  # Trend-break exits (price below 50-day average) only fire on the close check,
+  # so a midday dip doesn't shake you out of a position.
+  checks:
+    - time: "10:00"
+      label: "morning check: 30 min after the open; reacts to overnight / after-hours news and the opening gap"
+    - time: "12:00"
+      label: "midday check"
+    - time: "15:50"
+      label: "pre-close check: last chance to act before the 4:00 PM close"
+      close: true
+  window_minutes: 45          # a manual run within 45 min of a check counts as that check
