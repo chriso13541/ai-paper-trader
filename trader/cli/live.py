@@ -364,7 +364,13 @@ def cmd_preview(cfg, args):
 
 
 def cmd_export(cfg, args):
-    from ..export import export_run
+    from ..export import export_research, export_run
+    if args.research:
+        for n in args.runs or ["live"]:
+            p = export_research(n, args.days, Path(args.out) if args.out else None)
+            print(f"{n} research -> {p}  ({p.stat().st_size / 1024:.0f} KB)")
+        print("RESEARCH.md inside is the readable version; articles.csv has every article with its link and source.")
+        return
     runs = sorted(RUNS_DIR.glob("*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not runs:
         raise SystemExit("no runs yet")

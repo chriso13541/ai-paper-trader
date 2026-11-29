@@ -134,6 +134,23 @@
             <div class="muted" style="font-size:12.5px;margin-top:6px">Deep: up to 8 lookups (like the 10:00 check). Quick: up to 3 (like midday). Blank tickers = the usual focus list: holdings plus the strongest movers.</div>
             <div id="rs-status"></div>
           </div></div>
+        <div class="grid2">
+          <div class="card" id="newssrc"><div class="hd"><h2>News sources</h2><span class="muted" id="fh-when" style="font-size:13px"></span></div>
+            <div class="bd" id="fh"></div></div>
+          <div class="card" id="rsexport"><div class="hd"><h2>Export research</h2></div>
+            <div class="bd">
+              <p class="muted" style="margin:0 0 12px;font-size:13.5px">A zip of what the AI read and concluded: <b>RESEARCH.md</b> to read
+                (each run's opinions with the articles they cited), <b>articles.csv</b> with every article it pulled (headline, outlet,
+                Yahoo or Finnhub, link, which lookup found it, which opinion cited it), plus its opinions and lookups.</p>
+              <div class="rs-row">
+                <div class="seg" id="rx-days" role="group" aria-label="How far back">
+                  <button data-days="7" aria-pressed="true">Last 7 days</button><button data-days="30" aria-pressed="false">30 days</button><button data-days="0" aria-pressed="false">Everything</button></div>
+                <button class="btn primary" id="rx-go">Download .zip</button>
+              </div>
+              <div id="rx-status" style="font-size:13px;margin-top:8px"></div>
+              <div class="muted" style="font-size:12.5px;margin-top:6px">Exports the account you're viewing. Same as <code>python -m trader export --research --days 7</code>.</div>
+            </div></div>
+        </div>
         <div class="card"><div class="hd"><h2>Market view</h2><span class="muted" id="mkt-when" style="font-size:13px"></span></div>
           <div class="bd" id="mkt"></div></div>
         <div class="card"><div class="hd"><h2>AI opinions</h2>

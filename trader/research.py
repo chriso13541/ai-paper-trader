@@ -38,6 +38,24 @@ class Sources:
         self.md, self.as_of = md, as_of
         self.lookback = lookback_days
         self.cache: dict = {}
+        self.phase = "baseline"          # "baseline" (handed up front) or "lookup" (the model asked for it)
+        self.seen: dict = {}              # every article returned this run, for the export
+
+    def _note(self, label: str, articles: list[dict]):
+        """Remember each article and which lookup(s) returned it."""
+        for a in articles:
+            k = finnhub._norm(a.get("title") or "")
+            if not k:
+                continue
+            rec = self.seen.get(k)
+            if rec is None:
+                rec = self.seen[k] = {**{f: a.get(f) for f in ("title", "publisher", "via", "published", "url", "summary")},
+                                      "phase": self.phase, "found_by": []}
+            if label not in rec["found_by"]:
+                rec["found_by"].append(label)
+
+    def articles(self) -> list[dict]:
+        return list(self.seen.values())
 
     def _c(self, key, fn):
         if key not in self.cache:
@@ -85,7 +103,9 @@ class Sources:
             out = self._from_sources("ticker", fetchers, limit)
             out["ticker"] = ticker
             return out
-        return self._c(("news", ticker, limit), f)
+        res = self._c(("news", ticker, limit), f)
+        self._note(f"news {ticker}", res.get("articles") or [])
+        return res
 
     def search_news(self, query: str, limit: int = 6) -> dict:
         query = str(query)[:80]
@@ -101,7 +121,9 @@ class Sources:
             out = self._from_sources("query", fetchers, limit)
             out["query"] = query
             return out
-        return self._c(("search", query.lower(), limit), f)
+        res = self._c(("search", query.lower(), limit), f)
+        self._note(f'search "{query}"', res.get("articles") or [])
+        return res
 
     def market_headlines(self, limit: int = 8) -> dict:
         def f():
@@ -114,7 +136,9 @@ class Sources:
             out = self._from_sources("query", fetchers, limit)
             out["query"] = "market headlines"
             return out
-        return self._c(("market_headlines", limit), f)
+        res = self._c(("market_headlines", limit), f)
+        self._note("market headlines", res.get("articles") or [])
+        return res
 
     def get_earnings(self, ticker: str) -> dict:
         """Finnhub's earnings calendar first (more reliable dates, plus before/after the bell);
@@ -350,6 +374,30 @@ def focus_tickers(cfg, md, as_of, portfolios, limit: int) -> list[str]:
     return out[:max(limit, len(held))]
 
 
+def cite_matches(cite: str, title: str) -> bool:
+    c, k = finnhub._norm(str(cite)), finnhub._norm(str(title))
+    return len(c) >= 12 and bool(k) and (c in k or k in c or k[:40] == c[:40])
+
+
+def cited_by(articles: list[dict], notes: dict | None) -> None:
+    """Mark which opinions cited each article. The model cites by headline title, sometimes shortened or
+    reworded slightly, so a citation matches when one normalized title contains the other (or they share
+    most of their first words)."""
+    if not notes:
+        return
+    for a in articles:
+        a.setdefault("cited_by", [])
+    entries = [(n.get("ticker"), n.get("sources") or []) for n in notes.get("tickers") or []]
+    m = notes.get("market") or {}
+    if m.get("sources"):
+        entries.append(("market", m["sources"]))
+    for who, srcs in entries:
+        for cite in srcs:
+            best = next((a for a in articles if cite_matches(cite, a.get("title") or "")), None)
+            if best is not None and who not in best["cited_by"]:
+                best["cited_by"].append(who)
+
+
 def _preview(result: dict) -> list[str]:
     """A few human-readable lines of what a lookup returned (for the dashboard's lookup trail)."""
     if result.get("error"):
@@ -366,6 +414,7 @@ def _preview(result: dict) -> list[str]:
 
 
 def baseline_packet(src: Sources, tickers: list[str]) -> dict:
+    src.phase = "baseline"
     pk = {"market": src.get_market_overview(), "tickers": {}}
     for t in tickers:
         news = src.get_news(t, 4)
@@ -408,6 +457,7 @@ class ResearchDesk:
         messages = [{"role": "system", "content": RESEARCH_PROMPT.format(budget=budget)},
                     {"role": "user", "content": user}]
         calls = 0
+        src.phase = "lookup"
         try:
             while calls < budget:
                 msg = self._chat(messages, tools=TOOLS)
@@ -462,7 +512,7 @@ class ResearchDesk:
             notes = None
         return {"notes": _clean(notes) if notes else None, "trail": trail, "error": err, "partial": bool(notes and err),
                 "latency_s": round(time.time() - t0, 1), "tickers": tickers, "tool_calls": calls,
-                "packet": packet}
+                "packet": packet, "articles": src.articles()}
 
     @staticmethod
     def _exec(src: Sources, name: str, args: dict) -> dict:

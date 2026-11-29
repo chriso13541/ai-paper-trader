@@ -35,6 +35,7 @@ const timeline = hist => `<div class="tl">${hist.map(h => `<i class="${esc(h.sta
   title="${esc(h.date)} · ${esc(SLABEL[h.stance] || h.stance)}${h.conviction != null ? " · conviction " + Math.round(h.conviction * 100) + "%" : ""}${h.changed ? " · changed" : ""}">${GLYPH[h.stance] || "●"}</i>`).join("")}</div>`;
 let R = null, opf = "latest";
 async function renderResearch() {
+  renderNewsSources();
   R = await api(`/api/run/${S.run}/research`);
   const score = await api(`/api/run/${S.run}/research/score`).catch(() => []);
   // market
@@ -82,7 +83,7 @@ async function renderResearch() {
   };
   $("#trail").innerHTML = R.runs.slice(0, 12).map((r, i) => `<div style="padding:10px 0;border-bottom:1px solid var(--grid)">
       <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><b style="font-size:14px">${esc(r.date)} · ${esc(r.check_label || "")}</b>
-        <span class="muted" style="font-size:12.5px">${r.tool_calls || 0} lookups · ${r.latency_s ?? "–"}s${r.model ? " · " + esc(r.model) : ""}</span></div>
+        <span class="muted" style="font-size:12.5px">${r.tool_calls || 0} lookups${r.n_articles ? ` · ${r.n_articles} articles` : ""} · ${r.latency_s ?? "–"}s${r.model ? " · " + esc(r.model) : ""}</span></div>
       ${r.error ? `<div class="${r.n_opinions ? "muted" : "loss"}" style="font-size:13px">${r.n_opinions ? `Partial (${r.n_opinions} opinions written)` : "Failed"}:
         ${esc(r.error.replace(/ReadTimeout[^;]*/g, "the model went silent for too long (read timeout)"))}</div>` : ""}
       <div>${(r.trail || []).map(lk).join(" ") || `<span class="muted" style="font-size:13px">Baseline packet only (no extra lookups).</span>`}</div>
@@ -121,3 +122,54 @@ $("#opinions").addEventListener("click", e => { const r = e.target.closest("[dat
 $("#opfilter").onclick = e => { const c = e.target.closest(".chip"); if (!c) return; opf = c.dataset.f;
   $$("#opfilter .chip").forEach(x => x.setAttribute("aria-pressed", x === c)); renderOpinions(); };
 
+
+// ---------------------------------------------------------------- news sources + Finnhub usage
+async function renderNewsSources() {
+  const el = $("#fh"); if (!el) return;
+  let u;
+  try { u = await api("/api/finnhub/usage", 1); } catch { el.innerHTML = `<div class="muted">Couldn't load usage.</div>`; return; }
+  const lim = u.plan_limit_reported || u.plan_limit;
+  const yahoo = `<div class="src-row"><span class="nm">Yahoo</span><span class="ds">Always on: headlines, news search, analyst actions, earnings fallback. No key, no published limit.</span></div>`;
+  if (!u.key_set) {
+    el.innerHTML = yahoo + `<div class="src-row"><span class="nm">Finnhub</span><span class="ds">Off: no key. Add it to <code>config.local.yaml</code>
+      under <code>data: finnhub: api_key:</code> for a second news source and better earnings dates (free plan: ${lim} calls a minute).</span></div>`;
+    $("#fh-when").textContent = "";
+    return;
+  }
+  const w = Math.min(100, u.last_minute / lim * 100), cap = Math.min(100, u.our_limit / lim * 100);
+  const icon = {ok: "✓", near: "!", over: "✕", idle: "·", unknown: "?"}[u.verdict] || "·";
+  const word = {ok: "Within the free plan", near: "Close to the limit", over: "Went over the limit", idle: "No calls yet", unknown: "Unknown"}[u.verdict] || "";
+  el.innerHTML = yahoo + `<div class="src-row"><span class="nm">Finnhub</span><span class="ds">${esc(u.status)}</span>
+    <div class="meter" role="img" aria-label="${u.last_minute} of ${lim} calls in the last minute">
+      <div class="track"><div class="fill" style="width:${w}%"></div><div class="cap" style="left:calc(${cap}% - 1px)" title="the bot pauses at ${u.our_limit} a minute"></div></div>
+      <div class="lbl"><span>${u.last_minute} calls in the last minute</span><span>plan limit ${lim}/min · bot pauses at ${u.our_limit}</span></div></div>
+    <div class="fh-stats">
+      <div><b>${u.busiest_minute_today} / ${lim}</b><span>busiest minute today${u.busiest_minute_at ? " (" + esc(u.busiest_minute_at) + ")" : ""}</span></div>
+      <div><b>${u.today}</b><span>calls today</span></div>
+      <div><b>${u.last_7_days}</b><span>last 7 days</span></div>
+      <div><b class="${u.rate_limited_today ? "loss" : ""}">${u.rate_limited_today}</b><span>refused (over limit) today</span></div></div>
+    <div class="verdict ${esc(u.verdict)}"><span class="ic">${icon}</span><span><b>${word}.</b> ${esc(u.message || "")}</span></div></div>`;
+  $("#fh-when").textContent = u.last_call ? `last call ${u.last_call.slice(5, 16)}` : "";
+}
+setInterval(() => { if (S.tab === "research" && !document.hidden) renderNewsSources(); }, 15000);
+
+let rxDays = 7;
+$("#rx-days").onclick = e => {
+  const b = e.target.closest("button[data-days]"); if (!b) return;
+  rxDays = +b.dataset.days;
+  $$("#rx-days button").forEach(x => x.setAttribute("aria-pressed", x === b));
+};
+$("#rx-go").onclick = async () => {
+  const btn = $("#rx-go"), st = $("#rx-status");
+  btn.disabled = true; st.innerHTML = `<span class="muted">Building the zip…</span>`;
+  try {
+    const r = await fetch(`/api/run/${encodeURIComponent(S.run)}/research/export?days=${rxDays}`);
+    if (!r.ok) { const j = await r.json().catch(() => ({})); st.innerHTML = `<span class="loss">${esc(j.detail || "Export failed (" + r.status + ")")}</span>`; return; }
+    const name = (r.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)/)?.[1] || "research.zip";
+    const url = URL.createObjectURL(await r.blob());
+    const a = Object.assign(document.createElement("a"), {href: url, download: name});
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    st.innerHTML = `<span class="gain">Downloaded ${esc(name)}</span>`;
+  } catch (e) { st.innerHTML = `<span class="loss">${esc(String(e))}</span>`; }
+  finally { btn.disabled = false; }
+};

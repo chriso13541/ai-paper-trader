@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS research_runs (
 CREATE TABLE IF NOT EXISTS opinions (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, date TEXT, ticker TEXT, stance TEXT,
   conviction REAL, summary TEXT, changed INTEGER, json TEXT, ref_price REAL, fwd_5d REAL, fwd_20d REAL);
+CREATE TABLE IF NOT EXISTS research_articles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, date TEXT, title TEXT, publisher TEXT, via TEXT,
+  published TEXT, url TEXT, summary TEXT, phase TEXT, found_by TEXT, cited_by TEXT);
 CREATE TABLE IF NOT EXISTS narratives (
   id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT, date TEXT, check_label TEXT, model TEXT,
   latency_s REAL, json TEXT);
@@ -180,6 +183,16 @@ class DB:
              res.get("tool_calls"), res.get("latency_s"), res.get("error"), json.dumps(notes.get("market")),
              json.dumps(res.get("packet"), default=str)[:200000] if res.get("packet") else None))
         rid = cur.lastrowid
+        arts = res.get("articles") or []
+        if arts:
+            from .research import cited_by
+            cited_by(arts, notes)
+            self.con.executemany(
+                "INSERT INTO research_articles (run_id,date,title,publisher,via,published,url,summary,phase,found_by,cited_by) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                [(rid, date, a.get("title"), a.get("publisher"), a.get("via"), a.get("published"), a.get("url"),
+                  a.get("summary"), a.get("phase"), json.dumps(a.get("found_by") or []), json.dumps(a.get("cited_by") or []))
+                 for a in arts])
         m = notes.get("market")
         if m:
             self.con.execute("INSERT INTO opinions (run_id,date,ticker,stance,conviction,summary,changed,json) "

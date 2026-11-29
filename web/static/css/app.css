@@ -20,6 +20,7 @@
   --series-3: #00b894;
   --series-4: #f2a600;
   --neutral: #9ea39a;
+  --warn: #a8650a;           /* status: warning (amber), always paired with an icon + words */
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 1px 6px rgba(0,0,0,.04);
   --radius: 10px;
 }
@@ -34,6 +35,7 @@
   --text-2: #a2a8a0;
   --brand: #4caf50;
   --brand-strong: #6cc070;
+  --warn: #e0a23a;
   --brand-tint: #1e2d20;
   --gain: #5cc26b;
   --loss: #ff6b66;
@@ -536,3 +538,27 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
   table.t.stack td.wide::before { display: block; margin-bottom: 2px; }
   table.t.stack td:empty { display: none; }
 }
+
+/* ---- news sources / Finnhub usage ---------------------------------------- */
+.src-row { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--grid); }
+.src-row:last-child { border-bottom: 0; }
+.src-row .nm { font-weight: 700; font-size: 14px; }
+.src-row .ds { font-size: 13px; color: var(--text-2); }
+.meter { grid-column: 1 / -1; display: grid; gap: 5px; margin-top: 6px; }
+.meter .track { position: relative; height: 10px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+.meter .fill { position: absolute; inset: 0 auto 0 0; border-radius: 0 4px 4px 0; background: var(--brand); transition: width .4s; }
+.meter .cap { position: absolute; top: -1px; bottom: -1px; width: 2px; background: var(--text-2); }
+.meter .lbl { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.fh-stats { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+@media (max-width: 1100px) { .fh-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.fh-stats div { border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; }
+.fh-stats b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+.fh-stats span { font-size: 12px; color: var(--text-2); }
+.verdict { grid-column: 1 / -1; display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; margin-top: 8px; padding: 8px 10px;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); }
+.verdict .ic { font-weight: 800; }
+.verdict.ok .ic { color: var(--gain); }
+.verdict.near { border-color: var(--warn); }
+.verdict.near .ic { color: var(--warn); }
+.verdict.over { border-color: var(--loss); }
+.verdict.over .ic { color: var(--loss); }

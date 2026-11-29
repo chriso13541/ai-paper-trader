@@ -103,6 +103,7 @@ data:
     enabled: true             # false = ignore Finnhub even if a key is set
     news: true                # company + market news, merged with Yahoo's (duplicates dropped)
     earnings: true            # earnings dates (and before/after the bell) for research and the options earnings rule
+    per_minute: 55            # the bot pauses at this many calls a minute, across all its processes (free plan: 60)
 
 compute:
   # The machines that run the AI models. Add them from the dashboard (Tools -> Compute servers) or

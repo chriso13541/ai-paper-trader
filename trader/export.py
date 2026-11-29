@@ -27,6 +27,8 @@ TABLES = {
     "opinions": ("SELECT id, run_id, date, ticker, stance, conviction, changed, summary, ref_price, fwd_5d, fwd_20d, json "
                  "FROM opinions ORDER BY id", "AI research opinions per ticker over time, graded at 5/20 days"),
     "research_runs": ("SELECT * FROM research_runs ORDER BY id", "what the AI looked up at each check (tool trail)"),
+    "research_articles": ("SELECT * FROM research_articles ORDER BY run_id, id",
+                          "every article research pulled: source feed, publisher, link, which lookup found it, who cited it"),
     "bots": ("SELECT * FROM bots", "starting balances"),
 }
 DERIVED = {
@@ -222,3 +224,158 @@ def prompts_jsonl(con) -> str:
         out.append(json.dumps({"review_id": i, "bot": bot, "date": date, "model": model, "latency_s": lat,
                                "error": err, "prompt": p, "response": raw}, default=str))
     return "\n".join(out) + ("\n" if out else "")
+
+
+# ===========================================================================
+# research export: what the AI read, what it concluded, and which articles it leaned on
+def _j(v, default=None):
+    try:
+        return json.loads(v) if v else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _packet_articles(packet: dict | None) -> list[dict]:
+    """Runs saved before articles were logged: rebuild the list from the saved baseline packet
+    (ticker headlines kept title, publisher and date only; market headlines kept their links)."""
+    if not packet:
+        return []
+    out = []
+    for h in (packet.get("market") or {}).get("headlines") or []:
+        out.append({**h, "found_by": ["market headlines"], "phase": "baseline"})
+    for t, d in (packet.get("tickers") or {}).items():
+        for h in d.get("headlines") or []:
+            out.append({**h, "found_by": [f"news {t}"], "phase": "baseline"})
+    return out
+
+
+def research_data(con, days: int | None = None) -> list[dict]:
+    """Every research run (newest last) with its opinions and articles, optionally only the last `days` days."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='research_runs'").fetchone():
+        return []
+    q, a = "SELECT * FROM research_runs", ()
+    if days:
+        q, a = q + " WHERE date >= ?", ((dt.date.today() - dt.timedelta(days=int(days))).isoformat(),)
+    con.row_factory = sqlite3.Row
+    runs = [dict(r) for r in con.execute(q + " ORDER BY id", a)]
+    has_arts = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name='research_articles'").fetchone())
+    for r in runs:
+        r["trail"] = _j(r.get("trail"), []) or []
+        r["tickers"] = _j(r.get("tickers"), []) or []
+        r["market"] = _j(r.get("market"))
+        packet = _j(r.pop("packet", None))
+        r["opinions"] = [dict(o, note=_j(o["json"], {})) for o in
+                         con.execute("SELECT * FROM opinions WHERE run_id=? AND ticker != '_MARKET' ORDER BY id", (r["id"],))]
+        arts = [dict(x) for x in con.execute("SELECT * FROM research_articles WHERE run_id=? ORDER BY id", (r["id"],))] \
+            if has_arts else []
+        for x in arts:
+            x["found_by"], x["cited_by"] = _j(x["found_by"], []), _j(x["cited_by"], [])
+        if not arts:
+            arts = _packet_articles(packet)
+            if arts:
+                from .research import cited_by
+                cited_by(arts, {"tickers": [o["note"] for o in r["opinions"]]})
+                r["articles_rebuilt"] = True
+        r["articles"] = arts
+    con.row_factory = None
+    return runs
+
+
+def _research_md(run: str, runs: list[dict], days) -> str:
+    from .research import cite_matches
+    span = f"last {days} days" if days else "all research"
+    L = [f"# Research export: {run} ({span})", "",
+         f"{len(runs)} research run(s), {sum(len(r['opinions']) for r in runs)} ticker opinions, "
+         f"{sum(len(r['articles']) for r in runs)} articles pulled.", "",
+         "For each run: the market view, every opinion with the articles it cited, then every article the model",
+         "was given or looked up. **via** is the feed it came through (Yahoo / Finnhub), **publisher** the outlet.",
+         "Opinions cite headlines by title; a ✓ in the article list marks one that an opinion cited.", ""]
+    for r in sorted(runs, key=lambda r: (r.get('date') or '', r['id']), reverse=True):   # newest first
+        L += [f"## {r['date']} · {r.get('check_label') or ''}", "",
+              f"Model {r.get('model') or '?'} · {r.get('tool_calls') or 0} lookups · {r.get('latency_s') or '?'} s"
+              f" · focus: {', '.join(r['tickers'])}"]
+        if r.get("error"):
+            L.append(f"\n> Problem during this run: {r['error']}")
+        m = r.get("market") or {}
+        if m:
+            L += ["", f"**Market: {m.get('stance', '?')}.** {m.get('summary', '')}"]
+            if m.get("themes"):
+                L.append("Themes: " + "; ".join(m["themes"]))
+        by_title = {}
+        for a in r["articles"]:
+            by_title.setdefault(a.get("title"), a)
+        L += ["", "### Opinions", ""]
+        for o in r["opinions"]:
+            n = o["note"] or {}
+            ch = f" ↺ changed: {n.get('change_reason')}" if o.get("changed") else ""
+            L.append(f"- **{o['ticker']}** {o['stance']} ({round((o.get('conviction') or 0) * 100)}%): {o.get('summary') or ''}{ch}")
+            for kp in n.get("key_points") or []:
+                L.append(f"  - {kp}")
+            for rk in n.get("risks") or []:
+                L.append(f"  - risk: {rk}")
+            cited = [a for a in r["articles"] if o["ticker"] in (a.get("cited_by") or [])]
+            for a in cited:
+                link = f" <{a['url']}>" if a.get("url") else ""
+                L.append(f"  - source: {a.get('title')} ({a.get('publisher') or '?'} via {a.get('via') or '?'}){link}")
+            unmatched = [c for c in n.get("sources") or [] if not any(cite_matches(c, a.get("title") or "") for a in cited)]
+            for c in unmatched:
+                L.append(f"  - source (as the model wrote it, not matched to a pulled article): {c}")
+        if not r["opinions"]:
+            L.append("- (no opinions written)")
+        L += ["", f"### Articles ({len(r['articles'])})" + (" (rebuilt from the saved packet of an older run: some links may be missing)" if r.get("articles_rebuilt") else ""), "",
+              "| ✓ | Published | Via | Publisher | Headline | Found by |", "|---|---|---|---|---|---|"]
+        for a in sorted(r["articles"], key=lambda a: a.get("published") or "", reverse=True):
+            title = (a.get("title") or "").replace("|", "/")
+            if a.get("url"):
+                title = f"[{title}]({a['url']})"
+            L.append(f"| {'✓' if a.get('cited_by') else ''} | {a.get('published') or ''} | {a.get('via') or ''} | "
+                     f"{(a.get('publisher') or '').replace('|', '/')} | {title} | {', '.join(a.get('found_by') or [])} |")
+        L.append("")
+    return "\n".join(L) + "\n"
+
+
+def export_research(run: str = "live", days: int | None = None, out_dir: Path | None = None) -> Path:
+    """Zip of the AI's research: RESEARCH.md (readable), articles.csv (every article pulled, with links,
+    source feed and who cited it), opinions.csv, lookups.csv, runs.csv."""
+    db = RUNS_DIR / f"{run}.db"
+    if not db.exists():
+        raise SystemExit(f"no run named '{run}'")
+    con = sqlite3.connect(db, timeout=15)
+    con.execute("PRAGMA query_only=1")
+    runs = research_data(con, days)
+    con.close()
+    if not runs:
+        raise SystemExit(f"no research in '{run}'" + (f" in the last {days} days" if days else ""))
+    out_dir = out_dir or (RUNS_DIR / "exports")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"research_{run}_{dt.datetime.now():%Y%m%d_%H%M}.zip"
+    base = f"research_{run}"
+    arts_cols = ["run_id", "date", "check", "cited", "cited_by", "via", "publisher", "published", "title", "url",
+                 "summary", "phase", "found_by"]
+    arts_rows = [[r["id"], r["date"], r.get("check_label"), "yes" if a.get("cited_by") else "", ", ".join(a.get("cited_by") or []),
+                  a.get("via"), a.get("publisher"), a.get("published"), a.get("title"), a.get("url"), a.get("summary"),
+                  {"baseline": "handed up front", "lookup": "model looked it up"}.get(a.get("phase"), a.get("phase")),
+                  "; ".join(a.get("found_by") or [])] for r in runs for a in r["articles"]]
+    op_cols = ["run_id", "date", "check", "ticker", "stance", "conviction", "changed", "change_reason", "summary",
+               "key_points", "risks", "next_catalyst", "sources_cited", "fwd_5d", "fwd_20d"]
+    op_rows = [[r["id"], r["date"], r.get("check_label"), o["ticker"], o["stance"], o.get("conviction"),
+                "yes" if o.get("changed") else "", (o["note"] or {}).get("change_reason") if o.get("changed") else "",
+                o.get("summary"), " | ".join((o["note"] or {}).get("key_points") or []),
+                " | ".join((o["note"] or {}).get("risks") or []), (o["note"] or {}).get("next_catalyst"),
+                " | ".join((o["note"] or {}).get("sources") or []), o.get("fwd_5d"), o.get("fwd_20d")]
+               for r in runs for o in r["opinions"]]
+    lk_cols = ["run_id", "date", "check", "tool", "args", "ok", "items", "preview"]
+    lk_rows = [[r["id"], r["date"], r.get("check_label"), t.get("tool"), json.dumps(t.get("args")), t.get("ok"),
+                t.get("items"), " || ".join(t.get("preview") or [])] for r in runs for t in r["trail"]]
+    run_cols = ["run_id", "date", "check", "model", "focus", "lookups", "latency_s", "articles", "opinions",
+                "market_stance", "market_summary", "error"]
+    run_rows = [[r["id"], r["date"], r.get("check_label"), r.get("model"), ", ".join(r["tickers"]), r.get("tool_calls"),
+                 r.get("latency_s"), len(r["articles"]), len(r["opinions"]), (r.get("market") or {}).get("stance"),
+                 (r.get("market") or {}).get("summary"), r.get("error")] for r in runs]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"{base}/RESEARCH.md", _research_md(run, runs, days))
+        z.writestr(f"{base}/articles.csv", _csv(arts_cols, arts_rows))
+        z.writestr(f"{base}/opinions.csv", _csv(op_cols, op_rows))
+        z.writestr(f"{base}/lookups.csv", _csv(lk_cols, lk_rows))
+        z.writestr(f"{base}/runs.csv", _csv(run_cols, run_rows))
+    return path

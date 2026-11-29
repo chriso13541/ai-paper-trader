@@ -365,14 +365,36 @@ def export(run: str):
     return FileResponse(path, media_type="application/zip", filename=path.name)
 
 
+@app.get("/api/run/{run}/research/export")
+def research_export(run: str, days: int = 0):
+    """Zip of the AI's research (RESEARCH.md + articles/opinions/lookups CSVs). days=0 means everything."""
+    _con(run)  # validates the name
+    from trader.export import export_research
+    try:
+        path = export_research(run, days if days > 0 else None)
+    except SystemExit as e:
+        raise HTTPException(404, str(e))
+    return FileResponse(path, media_type="application/zip", filename=path.name)
+
+
+@app.get("/api/finnhub/usage")
+def finnhub_usage():
+    """Finnhub calls vs the free plan's per-minute limit (read from the shared usage log)."""
+    from trader import finnhub
+    finnhub._SETTINGS = None   # re-read config each time, so a newly added key shows up without a restart
+    return finnhub.usage()
+
+
 @app.get("/api/run/{run}/research")
 def research(run: str, history: int = 20):
     """Latest research run, every ticker's current opinion + stance history, market view history."""
     con = _con(run)
     if not con.execute("SELECT 1 FROM sqlite_master WHERE name='research_runs'").fetchone():
         return {"runs": [], "opinions": [], "market": []}
-    runs = _rows(con, "SELECT r.*, (SELECT COUNT(*) FROM opinions o WHERE o.run_id = r.id AND o.ticker != '_MARKET') AS n_opinions "
-                      "FROM research_runs r ORDER BY r.id DESC LIMIT 40")
+    has_arts = bool(con.execute("SELECT 1 FROM sqlite_master WHERE name='research_articles'").fetchone())
+    runs = _rows(con, "SELECT r.*, (SELECT COUNT(*) FROM opinions o WHERE o.run_id = r.id AND o.ticker != '_MARKET') AS n_opinions"
+                      + (", (SELECT COUNT(*) FROM research_articles a WHERE a.run_id = r.id) AS n_articles" if has_arts else "")
+                      + " FROM research_runs r ORDER BY r.id DESC LIMIT 40")
     for i, r in enumerate(runs):
         for k in ("tickers", "trail", "market"):
             r[k] = json.loads(r[k] or "null")

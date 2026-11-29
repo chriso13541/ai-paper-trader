@@ -228,7 +228,14 @@ data:
     api_key: YOUR_KEY
 ```
 
-then `python -m trader news` shows what each source returns. Earnings dates (research and the options
+then `python -m trader news` shows what each source returns. The Research tab's **News sources** card
+shows Finnhub usage against the free plan (calls in the last minute, busiest minute today, any refusals).
+Every call is logged in `runs/api_usage.sqlite`, shared by all processes, and the bot pauses itself at
+`data.finnhub.per_minute` (55) so scheduled checks and manual refreshes together can't go over 60.
+
+**Exporting research:** Research tab → Export research, or `python -m trader export --research --days 7`.
+The zip has RESEARCH.md (each run's opinions with the articles they cited) and articles.csv (every
+article pulled: headline, outlet, Yahoo or Finnhub, link, which lookup found it, which opinion cited it). Earnings dates (research and the options
 "avoid earnings" rule) use Finnhub first and Yahoo as the fallback.
 
 The **Research** tab shows the market view, every ticker's stance timeline (changes of mind outlined),

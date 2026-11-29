@@ -76,34 +76,176 @@ def status() -> str:
     return "on: " + ", ".join(on)
 
 
-# --------------------------------------------------------------------------- HTTP
+# --------------------------------------------------------------------------- usage + rate limit
+# Every call is logged in runs/api_usage.sqlite, shared by all processes (scheduled checks, research refreshes,
+# previews), so the per-minute limit holds across all of them together and the dashboard can show usage.
+PLAN_LIMIT = 60                 # free plan: 60 calls/minute
 _lock = threading.Lock()
-_calls: collections.deque = collections.deque()
+_calls: collections.deque = collections.deque()      # in-memory fallback if the usage file can't be used
 
 
-def _throttle():
+def per_minute() -> int:
+    """How many calls per minute we allow ourselves: data.finnhub.per_minute (default 55, a little under
+    the free plan's 60 so a burst from two processes at once can't tip over)."""
+    try:
+        return max(1, int(settings().get("per_minute", PER_MINUTE)))
+    except (TypeError, ValueError):
+        return PER_MINUTE
+
+
+def plan_limit() -> int:
+    try:
+        return max(1, int(settings().get("plan_limit", PLAN_LIMIT)))
+    except (TypeError, ValueError):
+        return PLAN_LIMIT
+
+
+def _usage_path():
+    from .config import RUNS_DIR
+    return RUNS_DIR / "api_usage.sqlite"   # not .db: every runs/*.db is listed as a run
+
+
+def _usage_db():
+    import sqlite3
+    path = _usage_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, timeout=10, isolation_level=None)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, provider TEXT, "
+                "endpoint TEXT, status INTEGER, remaining INTEGER, plan_limit INTEGER)")
+    con.execute("CREATE INDEX IF NOT EXISTS calls_ts ON calls (provider, ts)")
+    return con
+
+
+def _reserve(endpoint: str) -> int | None:
+    """Wait until a call fits under per_minute() across every process, then log it. Returns the row id
+    (to fill in the status afterwards), or None if the usage file isn't usable (in-memory limit instead)."""
+    limit = per_minute()
+    try:
+        con = _usage_db()
+    except Exception as e:
+        log.debug("finnhub usage file unavailable (%s): per-process limit only", e)
+        _throttle_memory(limit)
+        return None
+    try:
+        while True:
+            con.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            n, oldest = con.execute("SELECT COUNT(*), MIN(ts) FROM calls WHERE provider='finnhub' AND ts > ?",
+                                    (now - 60,)).fetchone()
+            if n < limit:
+                rid = con.execute("INSERT INTO calls (ts, provider, endpoint) VALUES (?, 'finnhub', ?)",
+                                  (now, endpoint)).lastrowid
+                if rid % 200 == 0:   # keep about two weeks
+                    con.execute("DELETE FROM calls WHERE ts < ?", (now - 15 * 86400,))
+                con.execute("COMMIT")
+                return rid
+            con.execute("ROLLBACK")
+            wait = max(0.05, (oldest + 60) - now + 0.05)
+            log.info("finnhub: %d calls in the last minute (limit %d): pausing %.1fs", n, limit, wait)
+            time.sleep(min(wait, 61))
+    finally:
+        con.close()
+
+
+def _finish(rid: int | None, status: int, headers=None):
+    if rid is None:
+        return
+    rem = lim = None
+    if headers is not None:
+        try:
+            rem = int(headers.get("X-Ratelimit-Remaining")) if headers.get("X-Ratelimit-Remaining") else None
+            lim = int(headers.get("X-Ratelimit-Limit")) if headers.get("X-Ratelimit-Limit") else None
+        except (TypeError, ValueError):
+            pass
+    try:
+        con = _usage_db()
+        con.execute("UPDATE calls SET status=?, remaining=?, plan_limit=? WHERE id=?", (status, rem, lim, rid))
+        con.close()
+    except Exception as e:
+        log.debug("finnhub usage update failed: %s", e)
+
+
+def _throttle_memory(limit: int):
     with _lock:
         now = time.monotonic()
         while _calls and now - _calls[0] > 60:
             _calls.popleft()
-        if len(_calls) >= PER_MINUTE:
+        if len(_calls) >= limit:
             wait = 60 - (now - _calls[0]) + 0.05
             log.info("finnhub: pausing %.1fs to stay under the rate limit", wait)
             time.sleep(max(0.0, wait))
         _calls.append(time.monotonic())
 
 
+def usage() -> dict:
+    """What the dashboard shows: calls in the last minute vs the plan, busiest minute today, today's
+    total, rate-limit errors, and a plain verdict. Never raises."""
+    out = {"key_set": bool(api_key()), "status": status(), "plan_limit": plan_limit(), "our_limit": per_minute(),
+           "last_minute": 0, "busiest_minute_today": 0, "busiest_minute_at": None, "today": 0, "last_7_days": 0,
+           "rate_limited_today": 0, "errors_today": 0, "last_call": None, "remaining": None, "by_endpoint_today": {}}
+    path = _usage_path()
+    if not path.exists():
+        out["verdict"], out["message"] = "idle", "No Finnhub calls yet."
+        return out
+    try:
+        con = _usage_db()
+        now = time.time()
+        start = dt.datetime.combine(dt.date.today(), dt.time()).timestamp()
+        q = lambda sql, *a: con.execute(sql, a).fetchone()
+        out["last_minute"] = q("SELECT COUNT(*) FROM calls WHERE provider='finnhub' AND ts > ?", now - 60)[0]
+        out["today"] = q("SELECT COUNT(*) FROM calls WHERE provider='finnhub' AND ts >= ?", start)[0]
+        out["last_7_days"] = q("SELECT COUNT(*) FROM calls WHERE provider='finnhub' AND ts >= ?", now - 7 * 86400)[0]
+        out["rate_limited_today"] = q("SELECT COUNT(*) FROM calls WHERE provider='finnhub' AND ts >= ? AND status=429", start)[0]
+        out["errors_today"] = q("SELECT COUNT(*) FROM calls WHERE provider='finnhub' AND ts >= ? AND status >= 400", start)[0]
+        # busiest rolling 60-second window today: for each call, how many calls started in the 60 s before it
+        row = q("SELECT c.ts, (SELECT COUNT(*) FROM calls d WHERE d.provider='finnhub' AND d.ts > c.ts - 60 AND d.ts <= c.ts) AS n "
+                "FROM calls c WHERE c.provider='finnhub' AND c.ts >= ? ORDER BY n DESC, c.ts DESC LIMIT 1", start)
+        if row:
+            out["busiest_minute_today"] = row[1]
+            out["busiest_minute_at"] = dt.datetime.fromtimestamp(row[0]).strftime("%H:%M")
+        last = q("SELECT ts, status, remaining, plan_limit FROM calls WHERE provider='finnhub' ORDER BY id DESC LIMIT 1")
+        if last:
+            out["last_call"] = dt.datetime.fromtimestamp(last[0]).strftime("%Y-%m-%d %H:%M:%S")
+            out["remaining"] = last[2]
+            if last[3]:
+                out["plan_limit_reported"] = last[3]
+        out["by_endpoint_today"] = dict(con.execute(
+            "SELECT endpoint, COUNT(*) FROM calls WHERE provider='finnhub' AND ts >= ? GROUP BY endpoint ORDER BY 2 DESC",
+            (start,)).fetchall())
+        con.close()
+    except Exception as e:
+        out["verdict"], out["message"] = "unknown", f"Couldn't read the usage log: {e}"
+        return out
+    lim = out.get("plan_limit_reported") or out["plan_limit"]
+    if out["rate_limited_today"]:
+        out["verdict"] = "over"
+        out["message"] = (f"Finnhub refused {out['rate_limited_today']} call(s) today for going over the limit. "
+                          "Research fell back to Yahoo for those. Lower data.finnhub.per_minute if this keeps happening.")
+    elif out["busiest_minute_today"] >= lim:
+        out["verdict"], out["message"] = "over", f"Hit {out['busiest_minute_today']} calls in one minute today (plan allows {lim})."
+    elif out["busiest_minute_today"] >= 0.8 * lim:
+        out["verdict"], out["message"] = "near", (f"Busiest minute today was {out['busiest_minute_today']} of {lim} calls. "
+                                                  "Still within the plan; the bot paces itself so it won't go over.")
+    else:
+        out["verdict"], out["message"] = "ok", (f"Busiest minute today was {out['busiest_minute_today']} of {lim} calls, "
+                                                "and the bot pauses itself before reaching the limit.")
+    return out
+
+
 def _get(path: str, **params):
     key = api_key()
     if not key:
         raise FinnhubError("no Finnhub API key")
-    _throttle()
+    rid = _reserve(path)
     url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"X-Finnhub-Token": key, "User-Agent": "ai-paper-trader"})
     try:
         with urllib.request.urlopen(req, timeout=12) as r:
+            _finish(rid, r.status, r.headers)
             return json.loads(r.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
+        _finish(rid, e.code, e.headers)
         body = ""
         try:
             body = e.read().decode("utf-8", "replace")[:160]
@@ -117,6 +259,7 @@ def _get(path: str, **params):
             raise FinnhubError("Finnhub rate limit hit (429): too many calls this minute") from None
         raise FinnhubError(f"Finnhub HTTP {e.code} {body}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
+        _finish(rid, 0)
         raise FinnhubError(f"Finnhub unreachable: {getattr(e, 'reason', e)}") from None
     except json.JSONDecodeError:
         raise FinnhubError("Finnhub returned something that isn't JSON") from None

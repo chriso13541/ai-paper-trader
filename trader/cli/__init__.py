@@ -170,6 +170,9 @@ def main(argv=None):
     ex.add_argument("runs", nargs="*", help="run name(s), e.g. live backtest_2023-01-01_2025-12-31 (default: newest)")
     ex.add_argument("--all", action="store_true", help="export every run")
     ex.add_argument("--out", help="output folder (default runs/exports)")
+    ex.add_argument("--research", action="store_true",
+                    help="export only the AI research (what it read, the articles and links, its opinions); default run: live")
+    ex.add_argument("--days", type=int, help="with --research: only the last N days")
 
     fw = sub.add_parser("forward", help="forward tests: extra named runs on live data with their own balance and end date")
     fw.add_argument("action", choices=["start", "stop", "list"])
