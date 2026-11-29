@@ -32,6 +32,7 @@ COMMANDS = {
     "schedule_off":  ("Turn off scheduled checks", ["uninstall-schedule"], True),
     "backtest":      ("Backtest", ["backtest"], False),
     "replay":        ("Replay AI reviews", ["replay"], False),
+    "news":          ("Test news sources", ["news"], False),
 }
 # jobs that write to live.db must never overlap each other
 LIVE_WRITERS = {"live", "schedule_on"}

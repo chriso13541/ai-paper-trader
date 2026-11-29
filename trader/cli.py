@@ -28,7 +28,7 @@ from . import compute
 from .broker import Portfolio
 from .config import CACHE_DIR, ROOT, RUNS_DIR, all_symbols, load_config
 from .data import MarketData
-from .db import DB
+from .db import DB, copy_db, remove_db
 from .engine import BotRunner, contribution_label
 from .llm import LLMReviewer
 from .options import BacktestOptions, LiveOptions
@@ -362,6 +362,16 @@ def variant_label(v: dict | None) -> str:
     return ", ".join(bits)
 
 
+def _alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, TypeError):
+        return True
+
+
 def run_backtest(cfg, start, end, name=None, no_ai=False, synthetic=False, cash=None, contrib=None, model=None,
                  options=None, exit_rules=None, server=None):
     server = None if no_ai else pick_compute(cfg, server)   # pinned for the whole run (fallback still applies)
@@ -379,7 +389,16 @@ def run_backtest(cfg, start, end, name=None, no_ai=False, synthetic=False, cash=
     name = name or f"backtest_{start}_{end}{'_synthetic' if synthetic else ''}"
     path = RUNS_DIR / f"{name}.db"
     if path.exists():
-        path.unlink()
+        try:     # don't pull the file out from under a backtest of the same name that's still going
+            old = DB(path)
+            pid, status = old.get_meta("pid"), old.get_meta("status")
+            old.con.close()
+        except Exception:
+            pid, status = None, None
+        if status == "running" and pid and pid != os.getpid() and _alive(pid):
+            raise SystemExit(f"A backtest named '{name}' is still running (pid {pid}). Stop it first "
+                             "(Tools -> Running now -> Stop) or pick another name.")
+    remove_db(path)          # an earlier run with this name: drop it with its -wal/-shm files
     db = DB(path)
     for k, v in {"mode": "backtest", "start": start, "end": end, "synthetic": bool(synthetic),
                  "contributions": contrib_map, "model": None if no_ai else cfg["ai"]["model"],
@@ -746,13 +765,67 @@ def run_research_step(cfg, args, db, md, as_of, ts, check, preview, have_llm) ->
     return notes, res
 
 
+def cmd_news(cfg, args):
+    """Test every research source against Yahoo right now and say plainly what works."""
+    import yfinance as yf
+    from .research import Sources
+    tickers = [t.upper() for t in (args.tickers or [cfg["benchmark"], cfg["tactical"]["watchlist"][0]])]
+    look = int(cfg.get("research", {}).get("news_lookback_days", 7))
+    print(f"yfinance {yf.__version__}, news lookback {look} days, tickers: {', '.join(tickers)}\n")
+    try:
+        md = MarketData.from_yfinance(sorted(set(tickers) | {cfg["benchmark"]}),
+                                      start=str(dt.date.today() - dt.timedelta(days=30)), live=True)
+        print(f"[ok]   prices: {cfg['benchmark']} {md.price(cfg['benchmark'], md.last_date()):.2f} "
+              f"on {md.last_date().date()}")
+    except Exception as e:
+        print(f"[FAIL] prices: {type(e).__name__}: {e}")
+        md = MarketData.synthetic(tickers, str(dt.date.today() - dt.timedelta(days=30)), str(dt.date.today()))
+    src = Sources(md, pd_date(dt.date.today()), look)
+    working = 0
+    for t in tickers:
+        try:
+            raw = yf.Ticker(t).get_news(count=10) or []
+            newest = max(((it.get("content") or it).get("pubDate") or "" for it in raw), default="")
+            raw_txt = f"{len(raw)} from Yahoo" + (f", newest {newest[:16]}" if newest else "")
+        except Exception as e:
+            raw, raw_txt = [], f"Yahoo error {type(e).__name__}: {str(e)[:120]}"
+        r = src.get_news(t)
+        arts = r.get("articles", [])
+        working += bool(arts)
+        tag = "ok" if arts else "FAIL"
+        print(f"[{tag:<4}] news {t}: {len(arts)} usable ({raw_txt[:160]})"
+              + (f"  {r['error'][:120]}" if r.get("error") and "error" not in raw_txt else ""))
+        for a in arts[:2]:
+            print(f"         {a.get('published') or '?':<16} {a['title'][:90]}")
+        if raw and not arts:
+            print("         Yahoo returned items but none were usable: all older than the lookback, or a new format")
+    s2 = src.search_news("stock market today")
+    print(f"[{'ok' if s2.get('articles') else 'FAIL':<4}] market headlines: {len(s2.get('articles', []))}"
+          + (f"  {s2['error']}" if s2.get("error") else ""))
+    e = src.get_earnings(tickers[-1])
+    print(f"[{'FAIL' if e.get('error') else 'ok':<4}] earnings {tickers[-1]}: "
+          + (e.get("error") or f"next {e.get('next_earnings')}"))
+    a = src.get_analyst_actions(tickers[-1])
+    print(f"[{'FAIL' if a.get('error') else 'ok':<4}] analyst actions {tickers[-1]}: "
+          + (a.get("error") or f"{len(a.get('actions', []))} in 30 days"))
+    m = src.get_market_overview()
+    vix = m.get("VIX (fear gauge)", {})
+    print(f"[{'FAIL' if vix.get('error') else 'ok':<4}] VIX: {vix.get('error') or vix.get('level')}")
+    if not working:
+        print("\nNo news at all. If the errors mention 429 / Too Many Requests, Yahoo is rate-limiting this IP: "
+              "wait an hour and try again. Otherwise update yfinance: pip install -U yfinance")
+        sys.exit(1)
+    print("\nNews sources are working. Full dry run of a live check (AI + research, live balances untouched): "
+          "python -m trader preview")
+
+
 def cmd_preview(cfg, args):
     """Run one check right now on a COPY of the live account. Works any time, even with the market closed."""
     path = RUNS_DIR / "preview.db"
-    if path.exists():
-        path.unlink()
     if LIVE_DB.exists():
-        shutil.copy(LIVE_DB, path)
+        copy_db(LIVE_DB, path)
+    else:
+        remove_db(path)
     args.force = True
     live_once(cfg, args, db_path=path, preview=True)
     print("\nPreview saved as run 'preview' in the dashboard. The live account was not changed.")
@@ -1278,6 +1351,8 @@ def main(argv=None):
     fw.add_argument("--bots", help="comma-separated subset, e.g. ai (default: all bots)")
     fw.add_argument("--model", help="AI model for this forward test's AI bots (default: config ai.model)")
 
+    nw = sub.add_parser("news", help="test the research news sources against Yahoo right now")
+    nw.add_argument("tickers", nargs="*", help="tickers to test (default: SPY + first watchlist stock)")
     mp = sub.add_parser("models", help="list the AI models installed on a compute server")
     mp.add_argument("--compute", help="server name (default: the active one)")
     mo = sub.add_parser("model", help="show or set the live account's AI model (no config edit needed)")
@@ -1308,7 +1383,7 @@ def main(argv=None):
     compute.configure(cfg)
     {"check": cmd_check, "backtest": cmd_backtest, "live": cmd_live, "preview": cmd_preview, "export": cmd_export,
      "contribution": cmd_contribution, "forward": cmd_forward, "models": cmd_models, "model": cmd_model,
-     "replay": cmd_replay, "compute": cmd_compute, "scheduler": cmd_scheduler,
+     "replay": cmd_replay, "news": cmd_news, "compute": cmd_compute, "scheduler": cmd_scheduler,
      "install-services": cmd_install_services,
      "install-schedule": cmd_install_schedule, "uninstall-schedule": cmd_uninstall_schedule,
      "install-dashboard": cmd_install_dashboard,

@@ -619,6 +619,8 @@ details > summary { cursor: pointer; color: var(--text-2); font-size: 14px; padd
           <div class="cmds">
             <div class="cmd"><h3>Health check</h3><p>Confirms Yahoo Finance data and that the active compute server has the model.</p>
               <code>python -m trader check</code><button class="btn primary" data-job="check">Run check</button><div class="out" data-out="check"></div></div>
+            <div class="cmd"><h3>Test news sources</h3><p>Fetches headlines, earnings and analyst actions from Yahoo right now, and says which source fails. Backtests never use news.</p>
+              <code>python -m trader news</code><button class="btn" data-job="news">Test news</button><div class="out" data-out="news"></div></div>
             <div class="cmd"><h3>Preview a check</h3><p>Runs one check right now on a <b>copy</b> of the live account: AI research, trade review and a plan. Safe any time. Results show under the <b>Preview</b> view.</p>
               <code>python -m trader preview</code><button class="btn primary" data-job="preview">Run preview</button><div class="out" data-out="preview"></div></div>
             <div class="cmd"><h3>Live check now</h3><p>Runs a real paper-trading check on the live account. Only works during market hours (9:30–4:00 ET, weekdays).</p>
@@ -789,7 +791,7 @@ const store = (k, v) => { try { if (v === undefined) return localStorage.getItem
 const SERIES = ["--series-1", "--series-2", "--series-3", "--series-4"];
 const SLEEVES = [["core", "Core (safe)", "--series-1"], ["tactical", "Tactical stocks", "--series-2"],
                  ["options", "Options", "--series-3"], ["cash", "Cash", "--neutral"]];
-const PAGE_API_VERSION = 10;   // must match trader/__init__.py API_VERSION
+const PAGE_API_VERSION = 11;   // must match trader/__init__.py API_VERSION
 async function api(p, tries = 3) {
   for (let i = 0; ; i++) {
     let r;

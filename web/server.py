@@ -195,11 +195,13 @@ def summary(run: str):
                                 "allocation": {"cash": b["starting_cash"]}, "max_drawdown": 0, "sharpe": None})
             continue
         if bench is None and eq[-1]["benchmark"] is not None:
-            # stats on one snapshot per day
-            daily = list({r["date"][:10]: r for r in eq}.values())
-            bt = _bench_twr(daily)
+            # return over EVERY snapshot (live runs have several a day: collapsing to one per day
+            # first made a one-day-old account compare a single point with itself -> 0.00%),
+            # risk stats on the last value of each day
+            bt = _bench_twr(eq)
+            daily = list({r["date"][:10]: v for r, v in zip(eq, bt)}.values())
             bench = {"total_return": bt[-1] - 1, "equity": eq[-1]["benchmark"],
-                     "gain": eq[-1]["benchmark"] - eq[-1]["deposits"], "deposits": eq[-1]["deposits"], **_stats(bt)}
+                     "gain": eq[-1]["benchmark"] - eq[-1]["deposits"], "deposits": eq[-1]["deposits"], **_stats(daily)}
         last = eq[-1]
         tr = con.execute("SELECT COUNT(*) n, SUM(fees) fees FROM trades WHERE bot=?", (b["name"],)).fetchone()
         closed = _rows(con, "SELECT realized_pnl FROM trades WHERE bot=? AND realized_pnl IS NOT NULL", (b["name"],))

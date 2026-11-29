@@ -40,6 +40,29 @@ CREATE TABLE IF NOT EXISTS narratives (
 """
 
 
+def remove_db(path: Path):
+    """Delete a SQLite database AND its -wal/-shm/-journal side files. Deleting only the .db and then
+    creating a new one with the same name makes SQLite pick up the old run's WAL files, which shows up
+    as "sqlite3.OperationalError: disk I/O error"."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            Path(str(path) + suffix).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def copy_db(src: Path, dst: Path):
+    """Consistent copy of a live WAL-mode database (includes changes still in its -wal file)."""
+    remove_db(dst)
+    s = sqlite3.connect(src, timeout=30)
+    d = sqlite3.connect(dst)
+    try:
+        s.backup(d)
+    finally:
+        d.close()
+        s.close()
+
+
 class DB:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
