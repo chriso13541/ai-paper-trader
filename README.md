@@ -216,10 +216,11 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
-**News sources.** Headlines come from Yahoo and, if you add a free [Finnhub](https://finnhub.io) key,
-from Finnhub too (company news, market news, and a proper earnings calendar with before/after-the-bell
-timing). Duplicates are dropped and the two take turns, so each lookup gets a mix; every headline is
-tagged with the feed it came through. The model is told not to flip a stance on one headline from one
+**News sources.** With a free [Finnhub](https://finnhub.io) key, Finnhub is the main source (company
+news, market news, and a proper earnings calendar with before/after-the-bell timing) and Yahoo only fills
+gaps or covers when Finnhub fails; without a key it's Yahoo alone. Set `data.finnhub.primary: false` to
+have the two take turns instead. Duplicates are dropped and every headline is tagged with the feed it
+came through. The model is told not to flip a stance on one headline from one
 source. If one feed is down the other still works. Add the key to `config.local.yaml`:
 
 ```yaml

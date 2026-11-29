@@ -93,15 +93,17 @@ risk:                         # hard limits. The AI cannot override these.
   fractional_shares: true
 
 data:
-  # Where research news and earnings dates come from. Yahoo (yfinance) is always used; Finnhub is added
-  # when it has a key (free at finnhub.io, 60 calls/min). Put the key in config.local.yaml, not here:
+  # Where research news and earnings dates come from. With a Finnhub key, Finnhub is the main source and
+  # Yahoo (yfinance) the fallback; without one, Yahoo alone. The key is free at finnhub.io (60 calls/min).
+  # Put it in config.local.yaml, not here:
   #   data:
   #     finnhub:
   #       api_key: YOUR_KEY
   # Check it with `python -m trader news`. No key = Yahoo only, same as before.
   finnhub:
     enabled: true             # false = ignore Finnhub even if a key is set
-    news: true                # company + market news, merged with Yahoo's (duplicates dropped)
+    news: true                # company + market news
+    primary: true             # Finnhub's news first; Yahoo only fills gaps or covers for Finnhub (false = take turns)
     earnings: true            # earnings dates (and before/after the bell) for research and the options earnings rule
     per_minute: 55            # the bot pauses at this many calls a minute, across all its processes (free plan: 60)
 

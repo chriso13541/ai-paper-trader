@@ -255,15 +255,15 @@ def cmd_research(cfg, args):
         v = mk.get(name) or {}
         print(f"   {name}: {v.get('error') or v.get('level')}")
     print(f"   Market headlines: {len(mk.get('headlines') or [])}")
-    for h in (mk.get("headlines") or [])[:3]:
-        print(f"      · {h.get('title')}")
+    for h in (mk.get("headlines") or [])[:4]:
+        print(f"      · {(h.get('via') or ''):<7} {h.get('title')}")
     for t, d in pk["tickers"].items():
         pr = d.get("price") or {}
         hl = d.get("headlines") or []
         print(f"   {t}: price {pr.get('price', pr.get('error', '?'))}, 5d {_pctf(pr.get('ret_5d'))}, "
               f"next earnings {(d.get('earnings') or {}).get('next_earnings') or '?'}, {len(hl)} headline(s)")
         for h in hl:
-            print(f"      · {h.get('published') or '?'} {h.get('title')}")
+            print(f"      · {h.get('published') or '?'} {(h.get('via') or ''):<7} {h.get('title')}")
 
     print("\n== Research (the model picks what else to look up, then writes its notes)")
     desk = ResearchDesk(cfg["ai"], rcfg)

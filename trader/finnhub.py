@@ -283,8 +283,9 @@ def _article(it: dict, cutoff: float) -> dict | None:
             "_ts": ts}
 
 
-def company_news(symbol: str, lookback_days: int = 7, limit: int = 10) -> list[dict]:
-    """Newest-first articles for one ticker. Raises FinnhubError."""
+def company_news(symbol: str, lookback_days: int = 7, limit: int = 40) -> list[dict]:
+    """Newest-first articles for one ticker (one call returns the whole week, so ask for plenty: many of the
+    newest are reposts of Yahoo's own stories and get dropped when merged). Raises FinnhubError."""
     today = dt.date.today()
     raw = _get("/company-news", symbol=symbol.upper(),
                **{"from": (today - dt.timedelta(days=lookback_days)).isoformat(), "to": today.isoformat()})
@@ -349,9 +350,21 @@ def _norm(title: str) -> str:
     return "".join(ch for ch in title.lower() if ch.isalnum())[:70]
 
 
-def merge(*groups: list[dict], limit: int = 6) -> list[dict]:
-    """Combine article lists from different sources: drop duplicates (same headline), then take turns
-    between sources so neither crowds the other out, newest first within each source."""
+def is_yahoo_repost(a: dict) -> bool:
+    """Finnhub's company news includes Yahoo's own stories (source "Yahoo"). When the Yahoo feed itself
+    answered, those add nothing and would crowd out Finnhub's other outlets."""
+    return a.get("via") == "Finnhub" and "yahoo" in str(a.get("publisher") or "").lower()
+
+
+def primary() -> bool:
+    """data.finnhub.primary (default true): Finnhub's news first, Yahoo only fills the gaps. False = take turns."""
+    return settings().get("primary", True) is not False
+
+
+def merge(*groups: list[dict], limit: int = 6, interleave: bool = True) -> list[dict]:
+    """Combine article lists from different sources and drop duplicates (same headline).
+    interleave=True: take turns between sources so neither crowds the other out.
+    interleave=False: the first source's articles first, the next one only fills what's left."""
     seen, lists = set(), []
     for g in groups:
         keep = []
@@ -361,6 +374,9 @@ def merge(*groups: list[dict], limit: int = 6) -> list[dict]:
                 seen.add(k)
                 keep.append(a)
         lists.append(keep)
+    if not interleave:
+        flat = [a for lst in lists for a in lst][:limit]
+        return [{k: v for k, v in a.items() if not k.startswith("_")} for a in flat]
     out, i = [], 0
     while len(out) < limit and any(i < len(lst) for lst in lists):
         for lst in lists:

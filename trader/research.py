@@ -71,14 +71,24 @@ class Sources:
         return yf
 
     # -- tools ---------------------------------------------------------------
-    # News comes from Yahoo and, with a key, Finnhub. Each article says where it came from ("via"),
-    # duplicates are dropped, and the two sources take turns so neither crowds the other out.
-    # One source failing is fine; the lookup only fails if every source does.
+    # News comes from Finnhub (with a key) and Yahoo. By default Finnhub is the main source and Yahoo only
+    # fills gaps (data.finnhub.primary: false = take turns). Each article says where it came from ("via"),
+    # duplicates are dropped. One source failing is fine; the lookup only fails if every source does.
     def _from_sources(self, key: str, fetchers: list, limit: int) -> dict:
+        """Run the news fetchers. With Finnhub primary (the default when it has a key), Finnhub goes first
+        and Yahoo is only asked if Finnhub failed or came up short; otherwise the two take turns."""
+        fill = finnhub.primary() and any(n == "Finnhub" for n, _ in fetchers)
+        if fill:
+            fetchers = sorted(fetchers, key=lambda f: f[0] != "Finnhub")
         groups, used, errors = [], {}, []
         for name, fn in fetchers:
+            if fill and groups and len(finnhub.merge(*groups, limit=limit, interleave=False)) >= limit:
+                used[name] = "not needed"
+                continue
             try:
                 arts = fn()
+                if not fill and name == "Finnhub" and used.get("Yahoo") not in (None, "failed"):
+                    arts = [a for a in arts if not finnhub.is_yahoo_repost(a)]
                 groups.append(arts)
                 used[name] = len(arts)
             except Exception as e:
@@ -86,7 +96,7 @@ class Sources:
                 used[name] = "failed"
         if not groups:
             raise RuntimeError("; ".join(errors) or "no news source available")
-        out = {key: None, "articles": finnhub.merge(*groups, limit=limit), "sources": used}
+        out = {key: None, "articles": finnhub.merge(*groups, limit=limit, interleave=not fill), "sources": used}
         if errors:
             out["source_errors"] = errors
         return out
@@ -99,7 +109,7 @@ class Sources:
             fetchers = [("Yahoo", lambda: _articles(self._yf().Ticker(ticker).get_news(count=limit + 4) or [],
                                                     self.lookback))]
             if finnhub.enabled("news"):
-                fetchers.append(("Finnhub", lambda: finnhub.company_news(ticker, self.lookback, limit + 4)))
+                fetchers.append(("Finnhub", lambda: finnhub.company_news(ticker, self.lookback, 50)))
             out = self._from_sources("ticker", fetchers, limit)
             out["ticker"] = ticker
             return out

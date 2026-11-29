@@ -106,13 +106,13 @@ class MarketData:
 
 
 def recent_news(symbol: str, limit: int = 3) -> list[str]:
-    """Latest headlines from Yahoo and, with a key, Finnhub (live mode only), each tagged with its
-    source. Used by the AI review when no research notes are available. Never raises."""
+    """Latest headlines (live mode only), each tagged with its source: Finnhub first when it has a key
+    (Yahoo fills any gap), otherwise Yahoo. Used by the AI review when no research notes are available.
+    Never raises."""
     from . import finnhub
-    groups = []
-    try:
-        import yfinance as yf
 
+    def yahoo():
+        import yfinance as yf
         heads = []
         for it in (yf.Ticker(symbol).news or [])[:limit + 2]:
             c = it.get("content", it)
@@ -120,16 +120,26 @@ def recent_news(symbol: str, limit: int = 3) -> list[str]:
             if title:
                 pub = c.get("pubDate") or c.get("providerPublishTime") or ""
                 heads.append({"title": title, "published": str(pub)[:10] if pub else None, "via": "Yahoo"})
-        groups.append(heads)
-    except Exception as e:  # network hiccups shouldn't kill a run
-        log.debug("yahoo news fetch failed for %s: %s", symbol, e)
+        return heads
+
+    fh, groups = None, []
     if finnhub.enabled("news"):
         try:
-            groups.append(finnhub.company_news(symbol, 7, limit + 2))
+            fh = finnhub.company_news(symbol, 7, 50)
         except Exception as e:
             log.debug("finnhub news fetch failed for %s: %s", symbol, e)
+    primary = fh is not None and finnhub.primary()
+    if primary:
+        groups.append(fh)
+    if not primary or len(fh) < limit:
+        try:
+            groups.append(yahoo())
+        except Exception as e:  # network hiccups shouldn't kill a run
+            log.debug("yahoo news fetch failed for %s: %s", symbol, e)
+    if fh is not None and not primary:
+        groups.append([a for a in fh if not finnhub.is_yahoo_repost(a)] if groups and groups[0] else fh)
     out = []
-    for a in finnhub.merge(*groups, limit=limit):
+    for a in finnhub.merge(*groups, limit=limit, interleave=not primary):
         day = (a.get("published") or "")[:10]
         out.append(f"{a['title']} ({day}, {a['via']})" if day else f"{a['title']} ({a['via']})")
     return out
