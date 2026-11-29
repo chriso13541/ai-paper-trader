@@ -33,7 +33,14 @@ def ollama_chat(url: str, body: dict, read_timeout: float = 180, deadline_s: flo
     t0 = time.time()
     content, thinking, tool_calls = [], [], []
     with requests.post(url, json=body, stream=True, timeout=(10, read_timeout), headers=headers or {}) as r:
-        r.raise_for_status()
+        if r.status_code >= 400:   # keep Ollama's own message (e.g. "structured output is unavailable")
+            try:
+                msg = r.json().get("error") or r.text
+            except ValueError:
+                msg = r.text
+            e = requests.HTTPError(f"ollama {r.status_code}: {msg[:300]}")
+            e.response = r
+            raise e
         for line in r.iter_lines():
             if not line:
                 continue

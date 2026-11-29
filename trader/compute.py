@@ -557,19 +557,98 @@ def order(model: str, pinned: str | None = None, cfg=None) -> list[Server]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# models that can't do structured output
+# Some model/engine combinations refuse Ollama's `format` (JSON schema or "json"), e.g. qwen3.5 on the
+# MLX engine: {"error":"structured output is unavailable"}. Those get the schema written into the
+# prompt instead, and the JSON is pulled out of the reply. Every caller still validates the result
+# (bad JSON -> the reviewer fails safe and rejects), so this never loosens anything.
+def _no_structured() -> set:
+    return set(load_settings().get("no_structured_output", []))
+
+
+def _mark_no_structured(server: str, model: str):
+    key = f"{server}|{model}"
+
+    def add(st):
+        cur = st.get("no_structured_output", [])
+        if key not in cur:
+            st["no_structured_output"] = cur + [key]
+    _edit_settings(add)
+    log.warning("compute: %s on %s can't do structured output; asking for JSON in the prompt instead", model, server)
+
+
+def _is_structured_error(e: Exception) -> bool:
+    return "structured output" in str(e).lower()
+
+
+def _prompted_json(body: dict) -> dict:
+    """Same request without `format`: the schema goes into the system prompt."""
+    fmt = body.get("format")
+    rule = ("\n\nOUTPUT FORMAT: reply with ONE JSON object and nothing else - no prose before or after, "
+            "no markdown code fences.")
+    if isinstance(fmt, dict):
+        rule += " It must match this JSON Schema exactly (all required fields, allowed values only):\n" + json.dumps(fmt)
+    msgs = [dict(m) for m in body.get("messages", [])]
+    sys_i = next((i for i, m in enumerate(msgs) if m.get("role") == "system"), None)
+    if sys_i is None:
+        msgs.insert(0, {"role": "system", "content": rule.strip()})
+    else:
+        msgs[sys_i]["content"] = (msgs[sys_i].get("content") or "") + rule
+    return {**{k: v for k, v in body.items() if k != "format"}, "messages": msgs}
+
+
+def extract_json(text: str) -> str | None:
+    """The first complete JSON object in a reply (skips prose and ``` fences). None if there isn't one."""
+    dec = json.JSONDecoder()
+    i = text.find("{")
+    while i != -1:
+        try:
+            obj, _ = dec.raw_decode(text, i)
+            if isinstance(obj, dict):
+                return json.dumps(obj)
+        except ValueError:
+            pass
+        i = text.find("{", i + 1)
+    return None
+
+
+def _send(s: Server, body: dict, read_timeout: float, deadline_s: float) -> dict:
+    from .llm import ollama_chat
+    if s.kind == "node":
+        ensure_paired(s)
+        return node_chat(s, body, read_timeout, deadline_s)
+    return ollama_chat(s.base + "/api/chat", body, read_timeout, deadline_s, headers=s.headers())
+
+
+def _send_any_format(s: Server, body: dict, read_timeout: float, deadline_s: float) -> dict:
+    """Send, falling back to prompt-described JSON if this model/server refuses structured output."""
+    if body.get("format") and f"{s.name}|{body['model']}" in _no_structured():
+        msg = _send(s, _prompted_json(body), read_timeout, deadline_s)
+    else:
+        try:
+            return _send(s, body, read_timeout, deadline_s)
+        except Exception as e:
+            if not (body.get("format") and _is_structured_error(e)):
+                raise
+            _mark_no_structured(s.name, body["model"])
+            msg = _send(s, _prompted_json(body), read_timeout, deadline_s)
+    if not msg.get("tool_calls"):
+        js = extract_json(msg.get("content") or "")
+        if js is not None:
+            msg["content"] = js
+    msg["_prompted_json"] = True
+    return msg
+
+
 def chat(body: dict, read_timeout: float = 180, deadline_s: float = 900, server: str | None = None,
          cfg=None) -> dict:
     """Send one chat call to the right compute server. Returns the assembled message plus
     "_server": the name of the server that answered."""
-    from .llm import ollama_chat
     tried = []
     for s in order(body["model"], server, cfg):
         try:
-            if s.kind == "node":
-                ensure_paired(s)
-                msg = node_chat(s, body, read_timeout, deadline_s)
-            else:
-                msg = ollama_chat(s.base + "/api/chat", body, read_timeout, deadline_s, headers=s.headers())
+            msg = _send_any_format(s, body, read_timeout, deadline_s)
             msg["_server"] = s.name
             _DOWN.pop(s.name, None)
             if tried:
