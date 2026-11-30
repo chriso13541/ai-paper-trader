@@ -24,6 +24,8 @@ def cmd_screen(cfg, args):
     c = r["counts"]
     print(f"\nPrices as of {r['prices_as_of']} · {c['scanned']} scanned → {c['with_data']} with data → "
           f"{c['liquid']} liquid → {c['qualified']} pass the bot's entry rules  ({r['seconds']}s)")
+    for f in r.get("universe_failed") or []:
+        print(f"⚠ Not included this time: {f}")
     print("\nTop qualifiers (ranked by 3-month return per unit of volatility):")
     print("   #  symbol  3m      6m      RSI  $/day   name")
     for x in r["top"][:15]:

@@ -10,8 +10,9 @@ screener.auto_apply. Stocks the bots hold are never dropped. The approved list i
 runs/settings.json and used by live checks, previews, research and forward tests; backtests keep using
 config.yaml's list, because a list picked with today's prices would let a backtest see the future.
 
-Index member lists come from Wikipedia's constituent tables, refreshed monthly and cached in
-runs/universe/. Yahoo prices only: no Finnhub calls.
+Index member lists come from Wikipedia's constituent tables (Nasdaq-100: Nasdaq's own list first),
+refreshed monthly and cached in runs/universe/. If one index can't be fetched the others still get
+screened. Yahoo prices only: no Finnhub calls.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import html.parser
 import json
 import logging
 import math
+import re
 import time
 import urllib.request
 
@@ -34,10 +36,13 @@ from .config import CACHE_DIR, RUNS_DIR
 log = logging.getLogger(__name__)
 
 UNIVERSES = {
-    "sp500": ("S&P 500 (large caps)", "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"),
-    "nasdaq100": ("Nasdaq-100", "https://en.wikipedia.org/wiki/Nasdaq-100"),
-    "sp400": ("S&P 400 (mid caps)", "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies"),
-    "sp600": ("S&P 600 (small caps)", "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies"),
+    # label, then where to get the member list, tried in order: ("html", Wikipedia page with a
+    # constituents table) or ("json", an API reply with a list of {"symbol": ...} rows)
+    "sp500": ("S&P 500 (large caps)", [("html", "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")]),
+    "nasdaq100": ("Nasdaq-100", [("json", "https://api.nasdaq.com/api/quote/list-type/nasdaq100"),
+                                 ("html", "https://en.wikipedia.org/wiki/Nasdaq-100")]),
+    "sp400": ("S&P 400 (mid caps)", [("html", "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies")]),
+    "sp600": ("S&P 600 (small caps)", [("html", "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies")]),
 }
 UNIVERSE_DIR = RUNS_DIR / "universe"
 SCREEN_DIR = RUNS_DIR / "screener"
@@ -119,17 +124,18 @@ def parse_members(page: str) -> list[dict]:
     for t in p.tables:
         if not t["rows"]:
             continue
-        head = [h.lower() for h in t["rows"][0]]
-        sym_i = next((i for i, h in enumerate(head) if h in ("symbol", "ticker", "ticker symbol")), None)
+        head = [re.sub(r"\[[^\]]*\]", "", h).strip().lower() for h in t["rows"][0]]   # drop footnote marks
+        sym_i = next((i for i, h in enumerate(head) if h in ("symbol", "ticker", "ticker symbol", "stock symbol")), None)
         if sym_i is None:
             continue
-        name_i = next((i for i, h in enumerate(head) if h in ("security", "company", "company name")), None)
+        name_i = next((i for i, h in enumerate(head) if h in ("security", "company", "company name", "name")), None)
         sec_i = next((i for i, h in enumerate(head) if "sector" in h or "industry" in h), None)
         out = []
         for r in t["rows"][1:]:
             if len(r) <= sym_i:
                 continue
-            sym = r[sym_i].split()[0] if r[sym_i].split() else ""
+            cell = re.sub(r"\[[^\]]*\]", "", r[sym_i])
+            sym = cell.split()[0] if cell.split() else ""
             if not sym or not all(c.isalnum() or c in ".-/" for c in sym) or len(sym) > 8:
                 continue
             out.append({"symbol": _yahoo_symbol(sym),
@@ -140,15 +146,39 @@ def parse_members(page: str) -> list[dict]:
     return best
 
 
+def parse_json_members(text: str) -> list[dict]:
+    """Any JSON reply that contains a list of rows with a "symbol" field (e.g. Nasdaq's list API)."""
+    best = []
+
+    def walk(x):
+        nonlocal best
+        if isinstance(x, list) and x and all(isinstance(r, dict) for r in x[:5]) and "symbol" in x[0]:
+            rows = [{"symbol": _yahoo_symbol(str(r["symbol"])),
+                     "name": str(r.get("companyName") or r.get("name") or ""), "sector": str(r.get("sector") or "")}
+                    for r in x if r.get("symbol") and len(str(r["symbol"])) <= 8]
+            if len(rows) > len(best):
+                best = rows
+        elif isinstance(x, dict):
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(json.loads(text))
+    return best
+
+
 def _fetch(url: str) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": "ai-paper-trader/1.0 (screener; personal use)"})
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) ai-paper-trader/1.0 (screener; personal use)",
+        "Accept": "application/json, text/html;q=0.9, */*;q=0.5"})
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read().decode("utf-8", "replace")
 
 
 def universe(name: str, refresh: bool = False) -> tuple[list[dict], str]:
-    """Members of one index, from the monthly cache or Wikipedia. Returns (members, where-from note)."""
-    label, url = UNIVERSES[name]
+    """Members of one index, from the monthly cache or its sources (tried in order). Returns (members, note)."""
+    label, sources = UNIVERSES[name]
     UNIVERSE_DIR.mkdir(parents=True, exist_ok=True)
     path = UNIVERSE_DIR / f"{name}.json"
     cached = None
@@ -160,21 +190,24 @@ def universe(name: str, refresh: bool = False) -> tuple[list[dict], str]:
     fresh = cached and (time.time() - cached.get("fetched", 0)) < REFRESH_DAYS * 86400
     if cached and fresh and not refresh:
         return cached["members"], f"{label}: {len(cached['members'])} stocks (list from {cached['date']})"
-    try:
-        members = parse_members(_fetch(url))
-        if len(members) < 50:
-            raise ValueError(f"only found {len(members)} members on the page (layout changed?)")
-        path.write_text(json.dumps({"fetched": time.time(), "date": dt.date.today().isoformat(),
-                                    "source": url, "members": members}))
-        return members, f"{label}: {len(members)} stocks (list refreshed today)"
-    except Exception as e:
-        if cached:
-            log.warning("couldn't refresh %s (%s); using the list from %s", name, e, cached["date"])
-            return cached["members"], f"{label}: {len(cached['members'])} stocks (refresh failed, list from {cached['date']})"
-        raise RuntimeError(f"Couldn't get the {label} member list from Wikipedia: {e}") from None
+    errors = []
+    for kind, url in sources:
+        try:
+            text = _fetch(url)
+            members = parse_json_members(text) if kind == "json" else parse_members(text)
+            if len(members) < 50:
+                raise ValueError(f"only found {len(members)} members")
+            path.write_text(json.dumps({"fetched": time.time(), "date": dt.date.today().isoformat(),
+                                        "source": url, "members": members}))
+            return members, f"{label}: {len(members)} stocks (list refreshed today)"
+        except Exception as e:
+            errors.append(f"{url.split('/')[2]}: {type(e).__name__}: {str(e)[:100]}")
+    if cached:
+        log.warning("couldn't refresh %s (%s); using the list from %s", name, "; ".join(errors), cached["date"])
+        return cached["members"], f"{label}: {len(cached['members'])} stocks (refresh failed, list from {cached['date']})"
+    raise RuntimeError(f"Couldn't get the {label} member list ({'; '.join(errors)})")
 
 
-# =========================================================================== prices
 def _download(symbols: list[str], chunk: int = 100) -> tuple[pd.DataFrame, pd.DataFrame]:
     """~14 months of daily closes + volumes for every symbol (cached for the day)."""
     import yfinance as yf
@@ -303,11 +336,19 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
     t0 = time.time()
 
     members, notes = {}, []
+    failed = []
     for u in s["universe"]:
-        ms, note = universe(u, refresh_universe)
+        try:
+            ms, note = universe(u, refresh_universe)
+        except RuntimeError as e:            # one index unavailable: screen the others, say so
+            failed.append(str(e))
+            print(f"  skipping: {e}", flush=True)
+            continue
         for m in ms:
             members.setdefault(m["symbol"], {**m, "index": []})["index"].append(u)
         notes.append(note)
+    if not notes:
+        raise RuntimeError("Couldn't get any index member list: " + " | ".join(failed))
     for sym in s["extra"]:
         members.setdefault(_yahoo_symbol(sym), {"symbol": _yahoo_symbol(sym), "name": "", "sector": "", "index": ["extra"]})
     for sym in current:   # always score the current list, even names outside the indexes
@@ -368,7 +409,7 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
     out = {
         "date": dt.datetime.now().isoformat(timespec="seconds"),
         "prices_as_of": str(closes.index.max().date()) if len(closes) else None,
-        "universe": s["universe"], "universe_notes": notes,
+        "universe": s["universe"], "universe_notes": notes, "universe_failed": failed,
         "counts": {"scanned": len(syms), "with_data": sum(1 for r in rows if "price" in r),
                    "liquid": sum(1 for r in rows if r.get("eligible")), "qualified": len(qual)},
         "settings": {k: s[k] for k in ("size", "max_changes", "keep_rank", "min_price", "min_dollar_volume")} | {"size": size},

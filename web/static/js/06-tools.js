@@ -342,7 +342,8 @@ function renderScreen() {
   const badge = {pending: `<span class="sbadge pending">! Waiting for approval</span>`, applied: `<span class="sbadge applied">✓ Applied</span>`,
     dismissed: `<span class="sbadge">Dismissed</span>`, "no changes": `<span class="sbadge applied">✓ No changes needed</span>`}[L.status] || "";
   const funnel = `<div class="funnel">${badge}<span><b>${c.scanned}</b> scanned</span><span class="ar">→</span><span><b>${c.with_data}</b> with prices</span>
-    <span class="ar">→</span><span><b>${c.liquid}</b> liquid</span><span class="ar">→</span><span><b>${c.qualified}</b> pass the bot's entry rules</span></div>`;
+    <span class="ar">→</span><span><b>${c.liquid}</b> liquid</span><span class="ar">→</span><span><b>${c.qualified}</b> pass the bot's entry rules</span></div>` +
+    (L.universe_failed || []).map(f => `<div class="verdict near" style="margin:-6px 0 12px"><span class="ic">!</span><span><b>Not included this time:</b> ${esc(f)}</span></div>`).join("");
   const pending = L.status === "pending";
   // after the fact, show what was really applied (unticked suggestions appear faded)
   const done = L.applied || null;
