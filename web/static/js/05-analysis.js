@@ -75,6 +75,7 @@ function switchTab(t) {
   if (S.sum) (t === "summary" ? renderSummary() : renderTab());
   if (t === "tools" && S.cfg) { pollStatus(); loadForwards(); }
   if (t === "tools" && S.toolsGroup === "watchlist" && typeof renderWatchlist === "function") renderWatchlist();
+  if (t === "tools" && S.toolsGroup === "schedule" && typeof renderSchedule === "function") renderSchedule();
   if (t === "tools" && S.run) $("#dl-tools").innerHTML = dlButtons(S.run);
   window.scrollTo({top: 0});
 }

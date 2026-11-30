@@ -202,6 +202,7 @@
         <button data-group="backtests" role="tab">Backtests<span class="badge hide" id="nav-bt"></span></button>
         <button data-group="live" role="tab">Live account</button>
         <button data-group="watchlist" role="tab">Watchlist</button>
+        <button data-group="schedule" role="tab">Schedule</button>
         <button data-group="ai" role="tab">AI &amp; compute</button>
         <button data-group="commands" role="tab">Commands</button>
       </div>
@@ -211,6 +212,36 @@
             <div class="statusrow" id="statusrow"></div>
             <div id="runningjobs"></div>
             <details id="recentwrap" style="margin-top:12px"><summary>Recently finished</summary><div id="recentjobs"></div></details>
+          </div></div>
+
+        <div class="card" data-group="schedule"><div class="hd"><h2>What runs next</h2><span class="muted" id="sc-state" style="font-size:13px"></span></div>
+          <div class="bd"><div id="sc-next"></div><div id="sc-cal" class="muted" style="font-size:12.5px;margin-top:10px"></div></div></div>
+
+        <div class="card" data-group="schedule"><div class="hd"><h2>Edit the schedule</h2><span class="muted" id="sc-src" style="font-size:13px"></span></div>
+          <div class="bd" id="sc-form">
+            <h3 class="sc-h">Trading checks <span class="muted">(ET, trading days)</span></h3>
+            <p class="muted sc-p">When the bots look at prices, run their stops and make trades. The pre-close check is where end-of-day
+              exits run, so it must be the last one. Deep research makes that check research thoroughly; the others do a quick update.</p>
+            <table class="t sc-t"><thead><tr><th>Time</th><th>Name</th><th class="c">Deep research</th><th class="c">Pre-close</th><th></th></tr></thead>
+              <tbody id="sc-checks"></tbody></table>
+            <button class="btn sm" id="sc-addcheck">+ Add a check</button>
+
+            <h3 class="sc-h">Pre-market research</h3>
+            <div class="rs-row"><label class="sc-tog"><input type="checkbox" id="sc-pm-on"> Research before the open</label>
+              <label>at <input type="time" id="sc-pm-time" step="60"> ET</label></div>
+            <p class="muted sc-p">No trades: reads pre-market prices, futures and overnight news so the first check starts informed. Between 4:00 and 9:20 AM.</p>
+
+            <h3 class="sc-h">Weekly watchlist screen</h3>
+            <div class="rs-row"><label class="sc-tog"><input type="checkbox" id="sc-scr-on"> Screen every</label>
+              <select id="sc-scr-day" aria-label="Screen day"></select><label>at <input type="time" id="sc-scr-time" step="60"> ET</label></div>
+
+            <h3 class="sc-h">Catch-up window</h3>
+            <div class="rs-row"><label><input type="number" id="sc-win" min="5" max="120" style="width:80px"> minutes</label></div>
+            <p class="muted sc-p">If cobweb was off or busy at a check's time, it still runs if it can start within this long.</p>
+
+            <div class="rs-row" style="margin-top:16px"><button class="btn primary" id="sc-save">Save schedule</button>
+              <button class="btn" id="sc-undo">Undo changes</button><button class="btn" id="sc-reset">Reset to config.yaml</button></div>
+            <div id="sc-msg" style="font-size:13.5px;margin-top:8px"></div>
           </div></div>
 
         <div class="card" data-group="watchlist"><div class="hd"><h2>Tactical watchlist</h2>

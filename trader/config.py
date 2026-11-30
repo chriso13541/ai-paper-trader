@@ -20,7 +20,7 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load_config(path: str | Path | None = None) -> dict:
+def load_config(path: str | Path | None = None, schedule_edits: bool = True) -> dict:
     """config.yaml (the shared defaults, in git), then config.local.yaml on top if it exists
     (your machine's own settings: dashboard allowlist, starting cash, ...; git-ignored).
     An explicit --config file is used as-is."""
@@ -37,6 +37,10 @@ def load_config(path: str | Path | None = None) -> dict:
     b = cfg["buckets"]
     if b["core"] + b["tactical"] + b["options"] > 1.0 + 1e-9:
         raise ValueError("buckets core+tactical+options must be <= 1.0")
+    if not explicit and schedule_edits:
+        # schedule edits made in the dashboard (Tools -> Schedule), saved in runs/settings.json
+        from .timetable import effective
+        cfg = effective(cfg)
     return cfg
 
 

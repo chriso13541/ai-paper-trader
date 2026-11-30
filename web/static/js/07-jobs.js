@@ -23,12 +23,13 @@ async function pollStatus() {
 }
 
 function renderStatus(st, running, btRunning, finished) {
-  const sch = st.schedule, nx = sch.next_check;
+  const sch = st.schedule, up = (sch.upcoming || [])[0], nx = up || sch.next_check;
   const nextTxt = nx ? new Date(nx.at).toLocaleString(undefined, {weekday: "short", hour: "numeric", minute: "2-digit"}) : "–";
   const on = sch.loaded, svc = sch.mode === "service";
+  const times = (sch.check_times || []).join(" / ") || "scheduled";
   const schedNote = svc ? (sch.enabled && !sch.service_running ? "⚠ Turned on, but the scheduler service isn't running. Start it (see install-services)."
-      : !sch.service_running ? "The scheduler service isn't running yet: python -m trader install-services" : "Runs the 10:00 / 12:00 / 15:50 ET checks automatically")
-    : sch.supported ? "Runs the 10:00 / 12:00 / 15:50 ET checks automatically" : "Not available here";
+      : !sch.service_running ? "The scheduler service isn't running yet: python -m trader install-services" : `Runs the ${times} ET checks automatically`)
+    : sch.supported ? `Runs the ${times} ET checks automatically` : "Not available here";
   const cp = st.compute || {};
   const aiLine = st.ollama ? (cp.has_model ? `Ready on <b>${esc(cp.name)}</b>` : `<b>${esc(cp.name)}</b> ${cp.reachable ? "doesn't have this model" : "is offline"}: using <b>${esc(cp.fallback_to || "?")}</b> (fallback)`)
     : !cp.name ? `No compute servers yet: add one below. Until then the AI bot skips new trades.`
@@ -36,7 +37,7 @@ function renderStatus(st, running, btRunning, finished) {
   $("#statusrow").innerHTML = `
     <div class="stat"><span class="k">Scheduled live checks</span>
       <span class="v"><span class="${on ? "ok-dot" : svc && sch.enabled ? "bad-dot" : "off-dot"}"></span>${on ? "On" : svc ? (sch.enabled ? "On, service not running" : "Off") : sch.installed ? "Installed, not loaded" : "Off"}</span>
-      <span class="s">${on ? `Next: ${esc(nextTxt)} (${esc(nx?.label || "")})` : schedNote}</span>
+      <span class="s">${on ? `Next: ${esc(nextTxt)} · ${esc(nx?.label || "")} <a href="#" data-goto-schedule>schedule</a>` : schedNote}</span>
       ${sch.supported ? (on || (svc && sch.enabled) ? `<button class="btn" data-job="schedule_off" data-confirm="Turn off the scheduled live checks?">Turn off</button>`
                             : `<button class="btn primary" data-job="schedule_on">Turn on</button>`) : ""}
       <code style="font-size:11.5px">python -m trader ${on || (svc && sch.enabled) ? "uninstall-schedule" : svc ? "install-schedule" : "install-schedule --activate"}</code></div>
@@ -96,6 +97,7 @@ document.addEventListener("click", async e => {
   }
 });
 $("#runpill").onclick = () => { switchTab("tools"); setToolsGroup("overview"); };
+document.addEventListener("click", e => { if (e.target.closest("[data-goto-schedule]")) { e.preventDefault(); setToolsGroup("schedule"); } });
 
 // ---------------------------------------------------------------- research refresh
 let RS_DEPTH = "deep", RS_LAST = null;
@@ -144,6 +146,7 @@ function setToolsGroup(g) {
   $$("#toolsnav button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.group === g)));
   $$("#toolsbody [data-group]").forEach(el => el.classList.toggle("gone", el.dataset.group !== g));
   if (g === "watchlist" && typeof renderWatchlist === "function" && S.tab === "tools") renderWatchlist();
+  if (g === "schedule" && typeof renderSchedule === "function" && S.tab === "tools") renderSchedule();
 }
 $("#toolsnav").addEventListener("click", e => { const b = e.target.closest("button[data-group]"); if (b) setToolsGroup(b.dataset.group); });
 setToolsGroup(store("toolsgroup") || "overview");

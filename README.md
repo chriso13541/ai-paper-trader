@@ -216,6 +216,14 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
+**Schedule.** Tools → Schedule shows what runs next (pre-market research, trading checks, the weekly
+screen) and lets you change it: add, remove or move trading checks, pick which ones do deep research and
+which is the pre-close check, and set the pre-market and screen times. Edits are checked (checks between
+9:30 and 4:00, at least 30 minutes apart, pre-close last and after 3:00 PM) and saved in
+`runs/settings.json`; the scheduler picks them up within a minute, no restart. "Reset to config.yaml" goes
+back to the file's defaults. Market holidays are skipped, and on 1:00 PM early-close days the pre-close
+check runs at 12:50 and later checks are skipped (NYSE calendar built in).
+
 **Pre-market research.** At 9:00 ET on trading days (when scheduled checks are on; holidays come from a
 built-in NYSE calendar), the AI researches before the open: each stock's pre-market price vs yesterday's
 close (the gap) and pre-market volume, S&P 500 / Nasdaq-100 / Russell 2000 futures, and overnight news. It's
@@ -589,6 +597,7 @@ trader/
   finnhub.py           Finnhub news + earnings calendar (optional second source, rate-limited)
   screener.py          weekly watchlist screen (index members from Wikipedia, Yahoo prices)
   market_calendar.py   NYSE holidays and early closes (from the exchange's rules)
+  timetable.py         the schedule: config.yaml defaults + dashboard edits, each day's actual plan
   compute.py           compute nodes: pairing + key pinning, signed calls, fallback, model lists, status
   risk.py              hard limits
   broker.py            Portfolio, Broker interface, PaperBroker

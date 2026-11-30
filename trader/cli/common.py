@@ -212,9 +212,11 @@ def checks(cfg) -> list[dict]:
 
 
 def match_check(cfg, now: dt.datetime) -> dict:
-    """Which configured check does a run at `now` (ET) belong to?"""
+    """Which check does a run at `now` (ET) belong to? Uses today's plan, so on an early-close day
+    a run at 12:50 is the pre-close check."""
+    from ..timetable import day_plan
     win = cfg["live"].get("window_minutes", 45)
-    cs = checks(cfg)
+    cs = day_plan(cfg, now.date())["checks"] or checks(cfg)
     best = min(cs, key=lambda c: abs((now - now.replace(hour=c["t"].hour, minute=c["t"].minute)).total_seconds()))
     off = abs((now - now.replace(hour=best["t"].hour, minute=best["t"].minute)).total_seconds()) / 60
     if off <= win:

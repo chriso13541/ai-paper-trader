@@ -934,6 +934,54 @@ class PreferReq(BaseModel):
     name: str | None = Field(default=None, max_length=40)
 
 
+# ---------------------------------------------------------------------------- schedule
+def _schedule_payload():
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    from trader import timetable
+    cfg = load_config()
+    st = compute.load_settings()
+    ov = st.get("schedule") or {}
+    now = _dt.datetime.now(ZoneInfo("America/New_York"))
+    return {"schedule": timetable.from_config(cfg), "defaults": timetable.from_config(load_config(schedule_edits=False)),
+            "edited": bool(ov), "updated": ov.get("updated"), "enabled": bool(st.get("schedule_enabled")),
+            "upcoming": timetable.upcoming(cfg, now, 10), "calendar": timetable.calendar_notes(now.date()),
+            "now": now.isoformat(timespec="minutes"), "days": timetable.DAY_NAMES,
+            "rules": {"min_gap": timetable.MIN_GAP_MIN, "close_lead": timetable.CLOSE_LEAD_MIN}}
+
+
+@app.get("/api/schedule")
+def get_schedule():
+    """When everything runs: the editable schedule, config.yaml's defaults, and the next events."""
+    return _schedule_payload()
+
+
+@app.post("/api/schedule")
+async def save_schedule(request: Request):
+    """Save schedule edits (checked first). The scheduler picks them up within a minute, no restart."""
+    import datetime as _dt
+    from trader import timetable
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "expected JSON")
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected a schedule object")
+    clean, errors = timetable.validate(body)
+    if errors:
+        raise HTTPException(400, {"errors": errors})
+    clean["updated"] = _dt.datetime.now().isoformat(timespec="seconds")
+    compute.update_settings(schedule=clean)
+    return _schedule_payload()
+
+
+@app.delete("/api/schedule")
+def reset_schedule():
+    """Forget the dashboard edits: config.yaml's schedule applies again."""
+    compute.update_settings(schedule=None)
+    return _schedule_payload()
+
+
 # ---------------------------------------------------------------------------- watchlist + screener
 _SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,9}$")
 

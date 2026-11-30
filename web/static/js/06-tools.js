@@ -421,3 +421,78 @@ $("#wl-screen").onclick = async () => {
   if (!r.ok) { const j = await r.json().catch(() => ({})); alertBox(j.detail || "couldn't start"); }
   setTimeout(renderWatchlist, 600);
 };
+
+// ---------------------------------------------------------------- schedule
+let SC = null;
+const scKind = {check: "Trading check", premarket: "Pre-market", screen: "Screen"};
+function scWhen(iso) {
+  const d = new Date(iso), now = new Date(), mins = Math.round((d - now) / 60000);
+  const day = d.toDateString() === now.toDateString() ? "Today" : d.toDateString() === new Date(now.getTime() + 864e5).toDateString() ? "Tomorrow"
+    : d.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"});
+  const rel = mins < 60 ? `in ${mins} min` : mins < 48 * 60 ? `in ${Math.floor(mins / 60)} h ${mins % 60} min` : `in ${Math.round(mins / 1440)} days`;
+  return `${day} ${esc(iso.slice(11, 16))}<span class="in">${rel}</span>`;
+}
+async function renderSchedule(keepForm) {
+  try { SC = await api("/api/schedule", 1); } catch (e) { $("#sc-next").innerHTML = `<span class="loss">${esc(String(e))}</span>`; return; }
+  $("#sc-state").innerHTML = SC.enabled ? `<span class="ok-dot"></span>Scheduled checks are on` : `<span class="off-dot"></span>Scheduled checks are off: nothing runs by itself (turn on in Overview)`;
+  $("#sc-next").innerHTML = SC.upcoming.map(e => `<div class="sc-ev"><span class="when">${scWhen(e.at)}</span>
+      <span><span class="sc-kind ${esc(e.kind)}">${esc(scKind[e.kind] || e.kind)}</span></span>
+      <span>${esc(e.label)}${e.note ? ` <span class="muted">· ${esc(e.note)}</span>` : ""}</span></div>`).join("") || `<div class="muted">Nothing scheduled.</div>`;
+  $("#sc-cal").innerHTML = SC.calendar.length ? "<b>Coming up on the market calendar:</b><br>" + SC.calendar.map(esc).join("<br>") : "";
+  $("#sc-src").textContent = SC.edited ? `using your edits (saved ${(SC.updated || "").slice(0, 16).replace("T", " ")})` : "using config.yaml";
+  $("#sc-reset").disabled = !SC.edited;
+  if (!keepForm) scFill(SC.schedule);
+}
+function scRow(c) {
+  return `<tr><td><input type="time" step="60" value="${esc(c.time)}" data-f="time" aria-label="Check time"></td>
+    <td><input type="text" value="${esc(c.label)}" data-f="label" maxlength="40" aria-label="Check name"></td>
+    <td class="c"><input type="checkbox" data-f="deep" ${c.deep ? "checked" : ""} aria-label="Deep research"></td>
+    <td class="c"><input type="radio" name="sc-close" data-f="close" ${c.close ? "checked" : ""} aria-label="Pre-close check"></td>
+    <td class="c"><button class="btn sm" data-scrm aria-label="Remove this check" title="Remove">×</button></td></tr>`;
+}
+function scFill(s) {
+  $("#sc-checks").innerHTML = s.checks.map(scRow).join("");
+  $("#sc-pm-on").checked = s.premarket.enabled; $("#sc-pm-time").value = s.premarket.time;
+  $("#sc-scr-day").innerHTML = Object.entries(SC.days).map(([k, v]) => `<option value="${k}" ${k === s.screen.day ? "selected" : ""}>${v}</option>`).join("");
+  $("#sc-scr-on").checked = s.screen.enabled; $("#sc-scr-time").value = s.screen.time;
+  $("#sc-win").value = s.window_minutes;
+  $("#sc-msg").innerHTML = "";
+}
+function scRead() {
+  return {
+    checks: $$("#sc-checks tr").map(tr => ({time: tr.querySelector("[data-f=time]").value, label: tr.querySelector("[data-f=label]").value,
+      deep: tr.querySelector("[data-f=deep]").checked, close: tr.querySelector("[data-f=close]").checked})),
+    premarket: {enabled: $("#sc-pm-on").checked, time: $("#sc-pm-time").value},
+    screen: {enabled: $("#sc-scr-on").checked, day: $("#sc-scr-day").value, time: $("#sc-scr-time").value},
+    window_minutes: +$("#sc-win").value,
+  };
+}
+$("#sc-addcheck").onclick = () => {
+  const rows = scRead().checks, last = rows.filter(r => !r.close).map(r => r.time).sort().pop() || "10:00";
+  const [h, m] = last.split(":").map(Number), t = `${String(Math.min(h + 1, 15)).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  const closeRow = $$("#sc-checks tr").find(tr => tr.querySelector("[data-f=close]").checked);
+  closeRow ? closeRow.insertAdjacentHTML("beforebegin", scRow({time: t, label: "", deep: false, close: false}))
+           : $("#sc-checks").insertAdjacentHTML("beforeend", scRow({time: t, label: "", deep: false, close: false}));
+};
+document.addEventListener("click", e => { const b = e.target.closest("[data-scrm]"); if (b) b.closest("tr").remove(); });
+$("#sc-save").onclick = async () => {
+  const msg = $("#sc-msg"), btn = $("#sc-save"); btn.disabled = true;
+  try {
+    const r = await fetch("/api/schedule", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(scRead())});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const errs = j.detail?.errors || [j.detail || `failed (${r.status})`];
+      msg.innerHTML = `<div class="verdict near"><span class="ic">!</span><span><b>Not saved.</b><br>${errs.map(esc).join("<br>")}</span></div>`;
+      return;
+    }
+    msg.innerHTML = `<span class="gain">✓ Saved. The scheduler picks it up within a minute; no restart needed.</span>`;
+    await renderSchedule(false); msg.innerHTML = `<span class="gain">✓ Saved. The scheduler picks it up within a minute; no restart needed.</span>`;
+    pollStatus();
+  } finally { btn.disabled = false; }
+};
+$("#sc-undo").onclick = () => SC && scFill(SC.schedule);
+$("#sc-reset").onclick = async () => {
+  if (!confirm("Go back to the schedule in config.yaml?")) return;
+  await fetch("/api/schedule", {method: "DELETE"}); await renderSchedule(false);
+  $("#sc-msg").innerHTML = `<span class="muted">Back to config.yaml's schedule.</span>`; pollStatus();
+};

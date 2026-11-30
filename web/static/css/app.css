@@ -594,3 +594,25 @@ table.t tr.onlist td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 .ai-sum .veto { display: flex; gap: 8px; font-size: 13px; align-items: flex-start; }
 .ai-sum .veto .ic { color: var(--loss); font-weight: 800; }
 .ai-sum details { margin-top: 4px; font-size: 12.5px; }
+
+/* ---- schedule ------------------------------------------------------------ */
+.sc-h { margin: 18px 0 4px; font-size: 14px; }
+.sc-h:first-child { margin-top: 0; }
+.sc-p { margin: 4px 0 10px; font-size: 13px; }
+.sc-t { margin-bottom: 8px; }
+.sc-t td { vertical-align: middle; }
+.sc-t .c { text-align: center; }
+.sc-t input[type=text] { width: 100%; min-width: 160px; }
+.sc-tog { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; }
+.sc-ev { display: grid; grid-template-columns: 150px 140px 1fr; gap: 4px 12px; padding: 7px 0; border-bottom: 1px solid var(--grid); font-size: 13.5px; align-items: baseline; }
+.sc-ev:last-child { border-bottom: 0; }
+.sc-ev .when { font-variant-numeric: tabular-nums; font-weight: 600; }
+.sc-ev .in { color: var(--text-2); font-size: 12.5px; font-weight: 400; display: block; }
+.sc-kind { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); }
+.sc-kind.check { border-color: var(--brand); color: var(--brand-strong); background: var(--brand-tint); }
+@media (max-width: 760px) { .sc-ev { grid-template-columns: 1fr; } }
+#sc-form .rs-row input[type=checkbox] { flex: none; min-width: 0; width: auto; padding: 0; margin: 0; }
+#sc-form .rs-row input[type=time] { flex: none; min-width: 0; width: 130px; }
+#sc-form .rs-row input[type=number] { flex: none; min-width: 0; }
+#sc-form .rs-row label { display: inline-flex; gap: 6px; align-items: center; }
+#sc-form select { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 14px; }

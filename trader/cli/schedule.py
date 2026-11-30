@@ -33,12 +33,12 @@ def use_launchd() -> bool:
 
 
 def next_check(cfg, now=None):
+    """The next trading check (holidays skipped, early closes applied)."""
+    from ..timetable import day_plan
     now = now or dt.datetime.now(ET)
-    for add in range(0, 8):
+    for add in range(0, 10):
         day = now.date() + dt.timedelta(days=add)
-        if day.weekday() >= 5:
-            continue
-        for c in checks(cfg):
+        for c in day_plan(cfg, day)["checks"]:
             t = dt.datetime.combine(day, c["t"], tzinfo=ET)
             if t > now:
                 return t, c
@@ -65,9 +65,12 @@ def _service_schedule_status(cfg) -> dict:
             alive = True
     enabled = bool(compute.load_settings().get("schedule_enabled", False))
     t, c = next_check(cfg)
+    from ..timetable import upcoming
     return {"mode": "service", "supported": True, "enabled": enabled, "service_running": alive,
             "installed": alive, "loaded": enabled and alive, "last": st.get("last"),
-            "next_check": {"at": t.isoformat(), "label": c["label"].split(":")[0], "time": c["time"]} if t else None}
+            "next_check": {"at": t.isoformat(), "label": c["label"].split(":")[0], "time": c["time"]} if t else None,
+            "upcoming": upcoming(cfg, dt.datetime.now(ET), 4),
+            "check_times": [c["time"] for c in checks(cfg)]}
 
 
 def schedule_status(cfg) -> dict:
@@ -78,21 +81,12 @@ def schedule_status(cfg) -> dict:
     loaded = None
     if shutil.which("launchctl"):
         loaded = _launchctl("print", f"gui/{os.getuid()}/{SCHEDULE_LABEL}").returncode == 0
-    now = dt.datetime.now(ET)
-    nxt = None
-    for add in range(0, 8):
-        day = now.date() + dt.timedelta(days=add)
-        if day.weekday() >= 5:
-            continue
-        for c in checks(cfg):
-            t = dt.datetime.combine(day, c["t"], tzinfo=ET)
-            if t > now:
-                nxt = {"at": t.isoformat(), "label": c["label"].split(":")[0], "time": c["time"]}
-                break
-        if nxt:
-            break
+    from ..timetable import upcoming
+    t, c = next_check(cfg)
+    nxt = {"at": t.isoformat(), "label": c["label"].split(":")[0], "time": c["time"]} if t else None
     return {"mode": "launchd", "installed": plist.exists(), "loaded": loaded, "plist": str(plist), "next_check": nxt,
-            "supported": shutil.which("launchctl") is not None}
+            "supported": shutil.which("launchctl") is not None,
+            "upcoming": upcoming(cfg, dt.datetime.now(ET), 4), "check_times": [c["time"] for c in checks(cfg)]}
 
 
 def cmd_uninstall_schedule(cfg, args):
@@ -170,13 +164,15 @@ def cmd_scheduler(cfg, args):
     shows under Running now. On/off is a setting (dashboard button or install-/uninstall-schedule), so
     the service itself can stay enabled. If the machine was down at a check time, it catches up as long
     as it's still within live.window_minutes of that check."""
-    from .. import jobs, market_calendar, screener
+    from .. import jobs, screener
+    from ..timetable import day_plan
     if args.once:
         st = _service_schedule_status(cfg)
         print(json.dumps(st, indent=1))
         return
-    print(f"Scheduler started (pid {os.getpid()}). Checks Mon-Fri at "
-          + ", ".join(c["time"] for c in checks(cfg)) + " ET. Turn on/off from the dashboard.", flush=True)
+    print(f"Scheduler started (pid {os.getpid()}). Checks on trading days at "
+          + ", ".join(c["time"] for c in checks(cfg)) + " ET (holidays skipped, early closes handled). "
+          "Times are editable in Tools -> Schedule; turn on/off from the dashboard.", flush=True)
     last_note = None
     while True:
         try:
@@ -194,8 +190,9 @@ def cmd_scheduler(cfg, args):
         except Exception as e:
             log.warning("job check failed: %s", e)
         due = None
-        if now.weekday() < 5:
-            for c in checks(cfg):
+        plan = day_plan(cfg, now.date())          # holidays: no checks; early closes: pre-close check moved
+        if plan["checks"]:
+            for c in plan["checks"]:
                 t = dt.datetime.combine(now.date(), c["t"], tzinfo=ET)
                 key = f"{now.date()} {c['time']}"
                 if t <= now <= t + win and key not in done:
@@ -212,13 +209,8 @@ def cmd_scheduler(cfg, args):
                     print(f"{now:%H:%M} ET: waiting - {e}", flush=True)
                     last_note = str(e)
         # pre-market research (default 9:00 ET) on trading days: no trades, it sets up the 10:00 check
-        pmc = (cfg.get("research") or {}).get("premarket") or {}
-        if enabled and pmc.get("enabled", True) and (cfg.get("research") or {}).get("enabled") \
-                and market_calendar.is_trading_day(now.date()) and state.get("premarket_last") != now.date().isoformat():
-            try:
-                hh, mm = (int(x) for x in str(pmc.get("time", "09:00")).split(":"))
-            except ValueError:
-                hh, mm = 9, 0
+        if enabled and plan["premarket"] and state.get("premarket_last") != now.date().isoformat():
+            hh, mm = plan["premarket"]["t"].hour, plan["premarket"]["t"].minute
             start = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
             if start <= now < now.replace(hour=9, minute=30, second=0, microsecond=0):
                 try:
