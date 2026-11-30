@@ -236,7 +236,9 @@ def premarket_from_bars(close, volume, symbols, today: dt.date, prev_close: dict
                "gap_pct": round(px / pc - 1, 4) if pc else None, "last_trade": pre.index[-1].strftime("%H:%M")}
         if vol is not None and sym in vol.columns:
             v = vol[sym]
-            row["pre_volume"] = int(v[(v.index.date == today) & (v.index.time < open_t)].fillna(0).sum())
+            pv = int(v[(v.index.date == today) & (v.index.time < open_t)].fillna(0).sum())
+            if pv > 0:     # Yahoo's extended-hours bars often report 0 volume: then it's unknown, not "none"
+                row["pre_volume"] = pv
         out[sym] = row
     return out
 

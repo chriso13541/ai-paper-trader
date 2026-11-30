@@ -40,6 +40,7 @@ class Sources:
         self.premarket = premarket        # pre-market run: {"as_of", "stocks": {...}, "futures": {...}}
         self.cache: dict = {}
         self.phase = "baseline"          # "baseline" (handed up front) or "lookup" (the model asked for it)
+        self.shown: set = set()           # headlines the model has already been given (packet + earlier lookups)
         self.seen: dict = {}              # every article returned this run, for the export
 
     def _note(self, label: str, articles: list[dict]):
@@ -314,9 +315,12 @@ opinion on each one: bullish, neutral or bearish, with a conviction from 0 to 1.
 
 How to work:
 - You already have a baseline packet (market overview, recent headlines, earnings dates, price stats).
-- Use your tools to dig into what matters: a big move, a headline you need context for, an upcoming
-  earnings date, analyst changes, a macro theme. You have a budget of {budget} tool calls; spend them on
-  the questions that could change an opinion. Don't repeat calls you already made.
+- The packet already has each focus ticker's latest headlines: don't spend lookups fetching them again
+  (get_news on a focus ticker only returns articles you haven't seen, often nothing).
+- Use your tools to dig into what matters: search_news on a theme or event behind a big move, analyst
+  actions, an upcoming earnings date, a ticker outside the focus list. You have a budget of {budget} tool
+  calls; spend them on the questions that could change an opinion. Don't repeat calls you already made.
+- If the packet already answers your questions, reply DONE right away: fewer lookups is fine.
 - Prefer news from the last few days. Note when something is old or already priced in.
 - Use only what the tools return. Never invent headlines, numbers, or events.
 - When you've finished researching, reply with the single word DONE."""
@@ -324,8 +328,8 @@ How to work:
 PREMARKET_NOTE = """This is the PRE-MARKET run, before the 9:30 AM open. No trades happen now: the 10:00
 check uses your notes to decide. The packet has a "premarket" section:
 - each focus ticker's "premarket": pre_price (last trade before the open), prev_close, gap_pct (how far
-  it will open from yesterday's close if nothing changes) and pre_volume (shares traded so far; thin
-  pre-market volume makes a gap less reliable)
+  it will open from yesterday's close if nothing changes), last_trade (time of that trade: an early one
+  like 07:00 means few trades since, so the gap is less reliable) and pre_volume when the data has it
 - "index_futures": S&P 500 / Nasdaq-100 / Russell 2000 futures vs yesterday's close: the whole market's mood
 - "biggest_gaps_elsewhere_on_the_lists": other watchlist names that are moving
 For every gap of about 2% or more, work out WHY: look for a headline that explains it (earnings, guidance,
@@ -468,6 +472,8 @@ def baseline_packet(src: Sources, tickers: list[str]) -> dict:
         }
         if pm:
             pk["tickers"][t]["premarket"] = (pm.get("stocks") or {}).get(t) or {"status": "no data"}
+    for h in [*(pk["market"].get("headlines") or []), *(h for d in pk["tickers"].values() for h in d.get("headlines") or [])]:
+        src.shown.add(finnhub._norm(h.get("title") or ""))
     return pk
 
 
@@ -484,7 +490,7 @@ class ResearchDesk:
         if fmt:
             body["format"] = fmt
         # streaming: only fails if the model goes silent for read_timeout_s, or the call runs past deadline_s
-        return compute.chat(body, float(self.r.get("read_timeout_s", 180)),
+        return compute.chat(body, float(self.r.get("read_timeout_s", 360)),
                             float(self.r.get("call_deadline_s", 600)),
                             server=self.ai.get("compute") or compute.preferred("research"))
 
@@ -523,8 +529,7 @@ class ResearchDesk:
                                   "ok": "error" not in result,
                                   "items": len(result.get("articles", result.get("actions", [])) or []),
                                   "preview": _preview(result)})
-                    messages.append({"role": "tool", "tool_name": name, "name": name,
-                                     "content": json.dumps(result, default=str)[:6000]})
+                    messages.append({"role": "tool", "tool_name": name, "name": name, "content": _compact(result)})
         except Exception as e:   # the lookup phase failed: still try to write notes from the baseline packet
             err = f"lookups stopped early: {type(e).__name__}: {e}"
             log.warning("research %s", err)
@@ -532,7 +537,7 @@ class ResearchDesk:
         # so it's quick to start and short to write; one slow batch can't sink the rest.
         batch = max(1, int(self.r.get("notes_batch", 4)))
         groups = [tickers[i:i + batch] for i in range(0, len(tickers), batch)] or [[]]
-        notes, failed = {"market": None, "tickers": []}, []
+        notes, failed, retried = {"market": None, "tickers": []}, [], []
         deadline = t0 + float(self.r.get("total_deadline_s", 1200))
         for i, grp in enumerate(groups):
             if time.time() > deadline:
@@ -542,7 +547,18 @@ class ResearchDesk:
                                   if grp else "") + (" Include the market view." if i == 0 else
                                                      " Repeat your market view in one short sentence.")
             try:
-                part = json.loads(self._chat(messages + [{"role": "user", "content": ask}], fmt=NOTES_SCHEMA)["content"])
+                try:
+                    part = json.loads(self._chat(messages + [{"role": "user", "content": ask}], fmt=NOTES_SCHEMA)["content"])
+                except Exception as e:
+                    if "timed out" not in str(e).lower() and "timeout" not in type(e).__name__.lower():
+                        raise
+                    # the full conversation was too slow to read: retry once with just the packet and a
+                    # few-line digest of the lookups instead of every lookup's full results
+                    log.warning("research notes for %s timed out; retrying with a shorter request", grp)
+                    short = [messages[0], messages[1], {"role": "user", "content":
+                             "Your lookups found:\n" + _digest(trail) + "\n\n" + ask}]
+                    part = json.loads(self._chat(short, fmt=NOTES_SCHEMA)["content"])
+                    retried.append(", ".join(grp))
                 if notes["market"] is None and part.get("market"):
                     notes["market"] = part["market"]
                 notes["tickers"] += [n for n in part.get("tickers", []) if str(n.get("ticker", "")).upper() in grp]
@@ -552,6 +568,8 @@ class ResearchDesk:
         if failed:
             msg = "notes failed for: " + "; ".join(failed)
             err = f"{err}; {msg}" if err else msg
+        if retried:
+            log.info("notes written with the shorter request for: %s", "; ".join(retried))
         if not notes["tickers"] and not notes["market"]:
             notes = None
         return {"notes": _clean(notes) if notes else None, "trail": trail, "error": err, "partial": bool(notes and err),
@@ -564,9 +582,9 @@ class ResearchDesk:
         if name in ("get_news", "get_earnings", "get_analyst_actions", "get_price_stats") and not TICKER_RE.match(t):
             return {"error": f"invalid ticker '{t}'"}
         if name == "get_news":
-            return src.get_news(t, args.get("limit", 6))
+            return _only_new(src, src.get_news(t, args.get("limit", 6)))
         if name == "search_news":
-            return src.search_news(args.get("query", ""))
+            return _only_new(src, src.search_news(args.get("query", "")))
         if name == "get_earnings":
             return src.get_earnings(t)
         if name == "get_analyst_actions":
@@ -574,6 +592,41 @@ class ResearchDesk:
         if name == "get_price_stats":
             return src.get_price_stats(t)
         return {"error": f"unknown tool {name}"}
+
+
+def _only_new(src: Sources, res: dict) -> dict:
+    """Drop articles the model already has (in the packet or an earlier lookup): re-sending them only
+    makes the conversation longer and the model slower, which is what made research time out."""
+    arts = res.get("articles")
+    if not isinstance(arts, list):
+        return res
+    new = [a for a in arts if finnhub._norm(a.get("title") or "") not in src.shown]
+    for a in new:
+        src.shown.add(finnhub._norm(a.get("title") or ""))
+    out = {**res, "articles": new}
+    if len(new) < len(arts):
+        out["note"] = (f"{len(arts) - len(new)} article(s) left out: you already have them in the packet or an earlier lookup"
+                       + ("; nothing new here" if not new else ""))
+    return out
+
+
+def _compact(res: dict) -> str:
+    """A lookup result as it goes into the conversation: headlines with a short summary, no links."""
+    if isinstance(res.get("articles"), list):
+        res = {**res, "articles": [{k: (a.get(k)[:160] if k == "summary" and a.get(k) else a.get(k))
+                                    for k in ("title", "publisher", "published", "via", "summary") if a.get(k)}
+                                   for a in res["articles"]]}
+        res.pop("sources", None)
+    return json.dumps(res, default=str)[:4000]
+
+
+def _digest(trail: list[dict]) -> str:
+    """What the lookups found, in a few lines each (used to retry notes with a much shorter request)."""
+    out = []
+    for t in trail:
+        args = ", ".join(f"{k}={v}" for k, v in (t.get("args") or {}).items())
+        out.append(f"- {t['tool']}({args}): " + ("; ".join(t.get("preview") or []) or "nothing new"))
+    return "\n".join(out) or "(no lookups)"
 
 
 def _clean(notes: dict) -> dict:

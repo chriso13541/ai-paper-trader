@@ -254,8 +254,9 @@ def print_premarket(pm: dict, focus: list[str]):
                   key=lambda kv: -abs(kv[1]["gap_pct"]))
     for t, v in rows[:12]:
         star = "*" if t in focus else " "
+        vol = f"{v['pre_volume']:>9,} sh" if v.get("pre_volume") else "         "
         print(f"  {star}{t:<7} {v['gap_pct']:+6.2%}  {v['prev_close']:>9.2f} → {v['pre_price']:<9.2f} "
-              f"{(v.get('pre_volume') or 0):>9,} sh  (last trade {v.get('last_trade', '?')})")
+              f"{vol}  (last trade {v.get('last_trade', '?')})")
     quiet = [t for t, v in (pm.get("stocks") or {}).items() if v.get("gap_pct") is None]
     if quiet:
         print(f"   no pre-market trades yet: {', '.join(sorted(quiet)[:15])}{' …' if len(quiet) > 15 else ''}")

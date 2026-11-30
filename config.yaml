@@ -191,7 +191,8 @@ research:
   news_lookback_days: 7
   num_ctx: 16384              # context window for research (9B model on a 16 GB M1: fine)
   notes_batch: 4              # opinions are written this many tickers at a time (smaller = never times out)
-  read_timeout_s: 180         # fail only if the model goes completely silent this long
+  read_timeout_s: 360         # fail only if the model goes completely silent this long (reading a long
+                              # request on the Mac can take a few minutes before the first word)
   call_deadline_s: 600        # cap on any single model call
   total_deadline_s: 1200      # cap on the whole research step (then trading goes ahead without it)
 
