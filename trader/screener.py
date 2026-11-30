@@ -59,6 +59,7 @@ DEFAULTS = {
     "keep_rank": 40,             # a listed name that still qualifies stays while it ranks in the top N
     "min_price": 5.0,
     "min_dollar_volume": 20_000_000,   # 20-day average $ traded per day
+    "min_vol": 0.15,             # volatility floor for the score (a nearly flat stock can't top the ranking)
     "auto_apply": False,
     "day": "sun",
     "time": "18:00",
@@ -297,8 +298,11 @@ def evaluate(sym: str, h: pd.Series, vol: pd.Series | None, t: dict, s: dict) ->
                ret_6m=round(ret_6m, 4) if ret_6m is not None else None, rsi14=round(rsi, 1),
                vol_3m=round(vol_3m, 3), dollar_volume=round(dv) if dv else None,
                pct_from_high=round(px / float(h.iloc[-252:].max()) - 1, 4),
-               # risk-adjusted momentum: return per unit of volatility, so a steady climber outranks a lottery ticket
-               score=round(ret_3m / vol_3m, 3), eligible=liquid, qualifies=not why, why=why)
+               # risk-adjusted momentum: return per unit of volatility, so a steady climber outranks a lottery ticket.
+               # Volatility is floored (default 15%/yr): a stock pinned near a buyout price barely moves, and a
+               # tiny gain divided by near-zero volatility would otherwise rank first.
+               score=round(ret_3m / max(vol_3m, float(s.get("min_vol") or 0)), 3),
+               eligible=liquid, qualifies=not why, why=why)
     return row
 
 
