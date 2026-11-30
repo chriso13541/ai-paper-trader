@@ -216,6 +216,20 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
+**Updating.** On cobweb (and on a compute node), one command updates and restarts everything safely:
+
+```bash
+cd ~/ai-paper-trader && ./update.sh              # pull the latest from GitHub
+./update.sh ~/Downloads/some-update.zip          # or apply an update zip instead
+```
+
+It waits for a running live check, research run or screen to finish first, pulls (fast-forward only;
+it refuses if you have uncommitted edits), installs new packages into `venv/`, removes files that
+moved, and checks the new code and your config actually load. If they don't, it puts the old code
+back and restarts nothing, so the running services keep working. Then it restarts the dashboard,
+scheduler and/or compute node (whichever are installed on that machine) and confirms the dashboard
+came back with the new version. `--no-restart` updates only; `--no-wait` skips the wait.
+
 **Watchlist screener.** The tactical bot can only buy stocks on its watchlist. Once a week (Sunday 18:00 ET
 when scheduled checks are on, or Tools → Watchlist → Run screen now, or `python -m trader screen`) the
 screener downloads a year of prices for every stock in the chosen indexes (default S&P 500 + Nasdaq-100),

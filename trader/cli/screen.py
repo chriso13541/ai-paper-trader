@@ -44,21 +44,32 @@ def cmd_screen(cfg, args):
         print(f"\nAI review ({ar['model']} on {ar['server']}, {ar['seconds']}s): {ar['approved']} of {ar['reviewed']} new names approved")
         for x in ar["rejected"]:
             print(f"   ✕ {x['symbol']:<7} #{x.get('rank')}: {x['reason'][:150]}")
+    if r.get("sector_skipped"):
+        print("\nSkipped for the sector limit:")
+        for x in r["sector_skipped"][:6]:
+            print(f"   · {x['symbol']:<7} #{x['rank']}: {x['why']}")
     if not r["adds"] and not r["drops"]:
         print("\nNo changes suggested: the list is still among the strongest names.")
         return
     print("\nSuggested changes:")
     for d in r["drops"]:
-        print(f"   - {d['symbol']:<7} {d['why'][:100]}")
+        print(f"   - {d['symbol']:<7} {d['why'][:110]}")
     for a in r["adds"]:
         print(f"   + {a['symbol']:<7} #{a['rank']}, 3m {a['ret_3m']:+.1%}, RSI {a['rsi14']:.0f}  {(a.get('name') or '')[:40]}")
         if a.get("ai"):
             print(f"             AI: {a['ai']['reason'][:140]}")
+    b = r.get("auto_budget")
+    if r["status"] == "applied" and b:
+        ap = r.get("applied") or {}
+        print("\nApplied automatically: " + " ".join(["+" + a for a in ap.get("adds", [])] + ["-" + d for d in ap.get("drops", [])]))
+    if r.get("held_back"):
+        print(("" if r["status"] == "applied" else "\n") + r["held_back"])
+    if b:
+        done = len((r.get("applied") or {}).get("adds", [])) if r["status"] == "applied" else 0
+        print(f"Automatic swaps in the last 7 days: {b['used_7d'] + done} of {b['limit']}.")
     if r["status"] == "applied":
-        print("\nApplied automatically (screener.auto_apply).")
-    elif r.get("held_back"):
-        print("\n" + r["held_back"])
-    elif args.apply:
+        return
+    if args.apply:
         new = screener.apply(cfg, [a["symbol"] for a in r["adds"]], [d["symbol"] for d in r["drops"]], source="you (command line)")
         print(f"\nApplied. Watchlist is now: {', '.join(new)}")
     else:

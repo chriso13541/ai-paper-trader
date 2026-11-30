@@ -69,7 +69,10 @@ screener:
   universe: [sp500, nasdaq100]  # any of: sp500, nasdaq100, sp400 (mid caps), sp600 (small caps)
   day: sun                    # when the weekly screen runs (ET)
   time: "18:00"
-  max_changes: 4              # at most this many swaps per week (keeps the list from churning)
+  max_changes: 4              # at most this many swaps per screen, and at most this many AUTOMATIC swaps per
+                              # 7 days however often it runs (approving by hand isn't limited)
+  max_per_sector: 3           # never more than 3 watchlist stocks from one sector; a sector already over it gets
+                              # its weakest name swapped out first (counted in code, not by the AI)
   keep_rank: 40               # a listed stock that still passes stays while it ranks in the top 40
   min_price: 5                # skip stocks under $5...
   min_dollar_volume: 20000000 # ...or with under $20M traded a day (hard to trade cleanly)
@@ -78,7 +81,7 @@ screener:
   pinned_vol: 0.06            # reject a stock that has barely moved in 3 months (under 6%/yr volatility):
                               # its price is pinned, usually by a pending buyout at a fixed price
   ai_review: true             # the AI reads each top pick's recent news and can veto it (a pending buyout, a
-                              # one-off jump, trouble, too many from one sector). It never adds names.
+                              # one-off jump, trouble). It never adds names, and doesn't judge sectors.
   ai_pool: 8                  # how many top new names it reviews; vetoed ones are replaced by the next approved
   auto_apply: false           # true = apply suggestions without asking (only when the AI review ran; if the
                               # compute node was unreachable, they wait for you instead)

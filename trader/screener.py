@@ -57,7 +57,8 @@ DEFAULTS = {
     "extra": [],                 # always include these tickers too
     "exclude": [],               # never suggest these
     "size": None,                # watchlist size to aim for (default: the current list's size)
-    "max_changes": 4,            # at most this many swaps per screen
+    "max_changes": 4,            # at most this many swaps per screen, and per 7 days for automatic changes
+    "max_per_sector": 3,         # never more than this many watchlist stocks from one sector (0 = no limit)
     "keep_rank": 40,             # a listed name that still qualifies stays while it ranks in the top N
     "min_price": 5.0,
     "min_dollar_volume": 20_000_000,   # 20-day average $ traded per day
@@ -362,9 +363,9 @@ its headlines or numbers show any of these:
   rather than a steady trend: e.g. most of the 3-month gain came in the last month with nothing behind it
 - bankruptcy, delisting, going-concern doubts, fraud, SEC or accounting investigations, a halted trading
 - a reverse split, spin-off or special dividend that makes the price history misleading
-- it would be a 3rd or more stock from the same sector already on the watchlist (say which sector)
 APPROVE otherwise. Headlines that say nothing relevant are NOT a reason to reject: no news is fine.
-Don't reject a stock just for being in a boring industry or for valuation.
+Sector balance and position limits are handled by separate rules: do NOT reject a stock because of its
+sector, other holdings, industry, or valuation. Judge each stock only on its own news and numbers.
 
 Return one review per ticker, using the ticker exactly as given. "reason": 1-2 plain sentences citing
 the headline or number you relied on. "confidence": 0-1, how sure you are of the decision."""
@@ -384,7 +385,7 @@ def _live_model(cfg: dict) -> str:
     return cfg["ai"]["model"]
 
 
-def ai_review(cfg: dict, cands: list[dict], current_rows: list[dict]) -> dict:
+def ai_review(cfg: dict, cands: list[dict], current_rows: list[dict] | None = None) -> dict:
     """Ask the model to approve or veto each candidate, given its numbers and recent headlines.
     Returns {"model", "server", "seconds", "reviews": {ticker: {...}}}. Raises on any failure, and the
     caller treats a failure as "nothing approved automatically"."""
@@ -402,15 +403,13 @@ def ai_review(cfg: dict, cands: list[dict], current_rows: list[dict]) -> dict:
             "rank": r.get("rank"), "price": r.get("price"),
             "return_1m": r.get("ret_1m"), "return_3m": r.get("ret_3m"), "return_6m": r.get("ret_6m"),
             "rsi14": r.get("rsi14"), "volatility_3m_annual": r.get("vol_3m"), "below_52w_high": r.get("pct_from_high"),
+            "share_of_3m_gain_in_last_month": (round(r["ret_1m"] / r["ret_3m"], 2)
+                                               if r.get("ret_1m") is not None and r.get("ret_3m") else None),
             "headlines": [{k: a.get(k) for k in ("published", "publisher", "title")}
                           for a in news.get("articles") or []] or "no recent headlines found",
         })
-    sectors: dict = {}
-    for r in current_rows:
-        sec = r.get("sector") or "unknown"
-        sectors.setdefault(sec, []).append(r["symbol"])
-    user = ("Current watchlist by sector: " + json.dumps(sectors) + "\n\nCandidates to add (best-ranked first):\n"
-            + json.dumps(items, indent=1) + "\n\nReview every candidate.")
+    user = ("Candidates to add (best-ranked first):\n" + json.dumps(items, indent=1)
+            + "\n\nReview every candidate on its own news and numbers.")
     model = _live_model(cfg)
     ai = cfg["ai"]
     body = {"model": model, "think": False, "format": REVIEW_SCHEMA,
@@ -480,22 +479,51 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
     by = {r["symbol"]: r for r in rows}
     held = held_symbols()
 
-    # ---- proposal: swap weak listed names for strong new ones, at most max_changes, held names never dropped
+    # ---- proposal: swap weak listed names for strong new ones, at most max_changes, held names never dropped,
+    # and never more than max_per_sector stocks from one sector (counted here in code, not by the AI)
+    cap = int(s.get("max_per_sector") or 0)
+
+    def sec(sym):
+        return ((by.get(sym) or {}).get("sector") or (members.get(sym) or {}).get("sector") or "").strip()
+
     def weakness(sym):
         r = by.get(sym) or {}
         if not r.get("qualifies"):
             return (0, r.get("score") if r.get("score") is not None else -99)
         return (1, -r["rank"])     # qualifies: lower rank = weaker
-    weak = sorted((c for c in current if c not in held and
-                   (not (by.get(c) or {}).get("qualifies") or by[c]["rank"] > s["keep_rank"])), key=weakness)
+    crowd = {}                     # sectors already over the limit: their weakest non-held names can be swapped out
+    if cap:
+        groups: dict = {}
+        for c in current:
+            if sec(c):
+                groups.setdefault(sec(c), []).append(c)
+        for sname, ms in groups.items():
+            if len(ms) > cap:
+                for c in sorted((c for c in ms if c not in held), key=weakness)[:len(ms) - cap]:
+                    crowd[c] = f"sector limit: {len(ms)} {sname} stocks on the list (max {cap}), and this is the weakest of them"
+    weak = sorted((c for c in current if c not in held and (c in crowd or
+                   not (by.get(c) or {}).get("qualifies") or by[c]["rank"] > s["keep_rank"])), key=weakness)
+    sector_skipped = []
     cands = [r for r in qual if r["symbol"] not in current]
+    if cap:   # don't spend AI reviews on names whose sector is already full of stocks that are staying
+        staying: dict = {}
+        for c in current:
+            if c not in weak and sec(c):
+                staying[sec(c)] = staying.get(sec(c), 0) + 1
+        keep_c = []
+        for r in cands:
+            if sec(r["symbol"]) and staying.get(sec(r["symbol"]), 0) >= cap:
+                sector_skipped.append({"symbol": r["symbol"], "rank": r["rank"], "sector": sec(r["symbol"]),
+                                       "why": f"{sec(r['symbol'])} already has {staying[sec(r['symbol'])]} stocks on the list (max {cap})"})
+            else:
+                keep_c.append(r)
+        cands = keep_c
     review, rejected = None, []
     if s["ai_review"] and cands:
         pool = cands[:max(1, int(s["ai_pool"]))]
         print(f"AI review of the top {len(pool)} new names (reading their news)...", flush=True)
         try:
-            review = ai_review(cfg, pool, [dict(by.get(c) or {"symbol": c}, sector=(members.get(c) or {}).get("sector", ""))
-                                           for c in current])
+            review = ai_review(cfg, pool)
             for r in pool:
                 # fail safe: a stock the AI didn't answer for isn't added
                 r["ai"] = review["reviews"].get(r["symbol"]) or {"decision": "reject", "confidence": None,
@@ -507,17 +535,39 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
             review = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
             print(f"  AI review failed ({review['error']}): suggestions are by the numbers only and wait for your approval",
                   flush=True)
-    adds, drops = [], []
+    adds, drops, pairs = [], [], []
+
+    def count(sname, drop_next=None):
+        return (sum(1 for c in current if c not in drops and c != drop_next and sec(c) == sname)
+                + sum(1 for a in adds if sec(a) == sname))
     room = max(0, size - len(current))
     for r in cands:
         if len(adds) >= s["max_changes"]:
             break
+        sym, sname = r["symbol"], sec(r["symbol"])
         if room > 0:
-            adds.append(r["symbol"])
+            if cap and sname and count(sname) >= cap:
+                sector_skipped.append({"symbol": sym, "rank": r["rank"], "sector": sname,
+                                       "why": f"{sname} would have {count(sname) + 1} stocks (max {cap})"})
+                continue
+            adds.append(sym)
+            pairs.append((sym, None))
             room -= 1
         elif weak:
-            drops.append(weak.pop(0))
-            adds.append(r["symbol"])
+            out_ = weak[0]
+            if cap and sname and count(sname, out_) >= cap:
+                # swapping out a weak name from the same sector keeps the count level
+                same = next((w for w in weak if sec(w) == sname), None)
+                if same is not None and count(sname, same) < cap:
+                    out_ = same
+                else:
+                    sector_skipped.append({"symbol": sym, "rank": r["rank"], "sector": sname,
+                                           "why": f"{sname} would have {count(sname, out_) + 1} stocks (max {cap})"})
+                    continue
+            weak.remove(out_)
+            drops.append(out_)
+            adds.append(sym)
+            pairs.append((sym, out_))
         else:
             break
     extra_drop = len(current) + len(adds) - len(drops) - size
@@ -527,6 +577,8 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
 
     def drop_reason(sym):
         r = by.get(sym) or {}
+        if sym in crowd and r.get("qualifies"):
+            return crowd[sym]
         if r.get("qualifies"):
             return f"still qualifies but ranks #{r['rank']} of {len(qual)}, outside the top {s['keep_rank']}"
         return "; ".join(r.get("why") or ["no data"])
@@ -546,6 +598,8 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
                   for d in drops],
         "current_rows": [by.get(c) or {"symbol": c} for c in current],
         "top": qual[:30],
+        "sector_skipped": sector_skipped[:12],
+        "sectors": {c: sec(c) for c in set(current) | set(adds)},
         "ai_review": None if review is None else {
             k: review.get(k) for k in ("model", "server", "seconds", "error")} | {
             "reviewed": len(review.get("reviews") or {}), "approved": len(cands) if not review.get("error") else None,
@@ -557,14 +611,39 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
     SCREEN_DIR.mkdir(parents=True, exist_ok=True)
     (SCREEN_DIR / f"screen_{dt.datetime.now():%Y%m%d_%H%M}.json").write_text(json.dumps(out, indent=1))
     LATEST.write_text(json.dumps(out, indent=1))
-    # auto-apply only when the AI review ran cleanly (or is turned off); otherwise leave it for you
-    if s["auto_apply"] and (adds or drops) and not (review or {}).get("error"):
-        apply(cfg, adds, [d["symbol"] for d in out["drops"]], source="screener (auto)")
-        out["status"] = "applied"
-    elif s["auto_apply"] and (review or {}).get("error"):
-        out["held_back"] = "Not applied automatically because the AI review failed; approve by hand or rerun."
+    # auto-apply only when the AI review ran cleanly (or is turned off), and at most max_changes automatic
+    # swaps per 7 days however often the screen runs; anything held back waits for you on the Watchlist page
+    if s["auto_apply"] and (adds or drops):
+        used = recent_auto_swaps()
+        budget = max(0, int(s["max_changes"]) - used)
+        out["auto_budget"] = {"used_7d": used, "limit": int(s["max_changes"]), "left": budget}
+        if (review or {}).get("error"):
+            out["held_back"] = "Not applied automatically because the AI review failed; approve by hand or rerun."
+        elif budget <= 0:
+            out["held_back"] = (f"Not applied automatically: the screener already made {used} automatic swap(s) in the "
+                                f"last 7 days (limit {s['max_changes']}). Approve by hand if you want them now.")
+        else:
+            take = pairs[:budget]
+            a_ = [a for a, _ in take]
+            d_ = [d for _, d in take if d]
+            if len(take) == len(pairs):           # everything fits: include any size trims too
+                d_ = list(drops)
+            apply(cfg, a_, d_, source="screener (auto)")
+            out["status"] = "applied"
+            out["applied"] = {"adds": a_, "drops": d_, "at": dt.datetime.now().isoformat(timespec="seconds")}
+            if len(take) < len(pairs):
+                out["held_back"] = (f"Applied {len(take)} of {len(pairs)} swaps automatically (limit {s['max_changes']} "
+                                    f"per 7 days, {used} already used). The rest weren't applied.")
         LATEST.write_text(json.dumps(out, indent=1))
     return out
+
+
+def recent_auto_swaps(days: int = 7) -> int:
+    """How many names the screener added automatically in the last `days` days (manual approvals don't count)."""
+    from .compute import load_settings
+    cutoff = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="seconds")
+    return sum(len(e.get("added") or []) for e in load_settings().get("watchlist_log") or []
+               if str(e.get("by", "")).startswith("screener (auto)") and str(e.get("at", "")) >= cutoff)
 
 
 # =========================================================================== the active list

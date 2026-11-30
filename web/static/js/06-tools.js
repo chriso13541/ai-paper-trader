@@ -368,6 +368,11 @@ function renderScreen() {
         read the news on the top ${ar.reviewed} new names, approved ${ar.approved}${ar.rejected.length ? `, vetoed ${ar.rejected.length}` : ""}.</div>
         ${ar.rejected.map(x => `<div class="veto"><span class="ic">✕</span><span><b>${esc(x.symbol)}</b> <span class="muted">#${x.rank}${x.name ? " · " + esc(x.name.slice(0, 32)) : ""}</span><br>${esc(x.reason)}
           ${Array.isArray(x.headlines) && x.headlines.length ? `<details><summary>headlines it saw</summary>${x.headlines.map(h => `<div class="muted">${esc((h.published || "").slice(0, 10))} · ${esc(h.title || "")}</div>`).join("")}</details>` : ""}</span></div>`).join("")}</div>`;
+  const skipped = (L.sector_skipped || []).length ? `<details style="margin-top:10px"><summary>Skipped for the sector limit (${L.sector_skipped.length})</summary>
+    <div style="font-size:13px;margin-top:6px">${L.sector_skipped.map(x => `<div><b>${esc(x.symbol)}</b> <span class="muted">#${x.rank}</span> · ${esc(x.why)}</div>`).join("")}</div></details>` : "";
+  const ab = L.auto_budget;
+  const held = L.held_back ? `<div class="verdict near" style="margin-top:10px"><span class="ic">!</span><span>${esc(L.held_back)}</span></div>` : "";
+  const budget = ab ? `<div class="muted" style="font-size:12.5px;margin-top:8px">Automatic swaps in the last 7 days: ${ab.used_7d + ((L.applied && L.status === "applied" && L.applied.adds) ? L.applied.adds.length : 0)} of ${ab.limit}.</div>` : "";
   const top = `<details style="margin-top:14px"${pending ? "" : " open"}><summary>Top ${L.top.length} by risk-adjusted momentum</summary>
     <table class="t" style="margin-top:8px"><thead><tr><th>#</th><th>Stock</th><th class="r">3 months</th><th class="r">6 months</th><th class="r">RSI</th><th class="r">$ traded/day</th><th>Sector</th></tr></thead><tbody>
     ${L.top.map(r => `<tr class="${cur.has(r.symbol) ? "onlist" : ""}"><td class="num">${r.rank}</td><td><span class="sym">${esc(r.symbol)}</span> <span class="desc">${esc((r.name || "").slice(0, 32))}${cur.has(r.symbol) ? " · on the list" : ""}</span></td>
@@ -376,7 +381,7 @@ function renderScreen() {
   const now = `<details style="margin-top:8px"><summary>How the current list scored</summary><table class="t" style="margin-top:8px"><tbody>
     ${(L.current_rows || []).map(r => `<tr><td class="sym">${esc(r.symbol)}</td><td class="r num">${pc1(r.ret_3m)}</td>
       <td class="desc">${(L.held || []).includes(r.symbol) ? "held · " : ""}${r.rank ? `#${r.rank} of ${c.qualified}` : esc((r.why || ["no data"]).join("; "))}</td></tr>`).join("")}</tbody></table></details>`;
-  el.innerHTML = banner + funnel + swap + aiBox + top + now;
+  el.innerHTML = banner + funnel + swap + held + budget + aiBox + skipped + top + now;
 }
 document.addEventListener("change", e => {
   if (!e.target.matches("[data-wladd], [data-wldrop]") || !WL) return;
