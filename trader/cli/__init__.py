@@ -191,6 +191,8 @@ def main(argv=None):
 
     rs = sub.add_parser("research", help="run the AI research step now (no trading) and show everything it saw")
     rs.add_argument("--quick", action="store_true", help="quick update budget instead of a deep run")
+    rs.add_argument("--premarket", action="store_true",
+                    help="pre-market run: adds each stock's pre-market gap and index futures (no trades; the 10:00 check builds on it)")
     rs.add_argument("--tickers", help="comma list instead of the usual focus tickers, e.g. NVDA,AAPL")
     sc = sub.add_parser("screen", help="rank a big set of stocks with the bot's entry rules and suggest watchlist changes")
     sc.add_argument("--universe", help="comma list of: " + ", ".join(screener.UNIVERSES) + " (default: screener.universe)")

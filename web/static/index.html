@@ -127,11 +127,12 @@
             <p class="muted" style="margin:0 0 12px;font-size:13.5px">Runs the AI's research right now, with the same news sources, model and prompts as a live check, but <b>no trading</b>.
               Use it to see what the model can find and how it reads it. It's saved to the live account as <b>Manual refresh</b>. Same as <code>python -m trader research</code>.</p>
             <div class="rs-row">
-              <div class="seg" id="rs-depth" role="group" aria-label="Depth"><button data-d="deep" aria-pressed="true">Deep</button><button data-d="quick" aria-pressed="false">Quick</button></div>
+              <div class="seg" id="rs-depth" role="group" aria-label="Depth"><button data-d="deep" aria-pressed="true">Deep</button><button data-d="quick" aria-pressed="false">Quick</button><button data-d="premarket" aria-pressed="false">Pre-market</button></div>
               <input type="text" id="rs-tickers" placeholder="Tickers (optional), e.g. NVDA, AAPL" aria-label="Tickers to research" autocomplete="off" spellcheck="false">
               <button class="btn primary" id="rs-go">Refresh now</button>
             </div>
-            <div class="muted" style="font-size:12.5px;margin-top:6px">Deep: up to 8 lookups (like the 10:00 check). Quick: up to 3 (like midday). Blank tickers = the usual focus list: holdings plus the strongest movers.</div>
+            <div class="muted" style="font-size:12.5px;margin-top:6px">Deep: up to 8 lookups (like the 10:00 check). Quick: up to 3 (like midday).
+              Pre-market: a deep run plus each stock's pre-market gap and index futures (runs by itself at 9:00 ET on trading days when scheduled checks are on). Blank tickers = the usual focus list: holdings plus the strongest movers.</div>
             <div id="rs-status"></div>
           </div></div>
         <div class="grid2">

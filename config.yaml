@@ -180,6 +180,11 @@ research:
   # when and why it changes its mind. Live checks + previews only (no historical news archive).
   enabled: true
   full_checks: ["10:00"]      # deep research at these checks; other checks do a quick update
+                              # (after a successful pre-market run, 10:00 does a quick update too)
+  premarket:
+    enabled: true             # research before the open: each stock's pre-market gap vs yesterday's close,
+    time: "09:00"             # index futures, overnight news. No trades: the 10:00 check builds on it, and its
+                              # trade review sees the gaps. Trading days only (holidays skipped). ET.
   max_tool_calls_full: 8      # lookups the model may make (each is a few seconds + model time)
   max_tool_calls_update: 3
   focus_max_tickers: 8        # holdings + most active watchlist names (fewer = faster)

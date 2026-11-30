@@ -34,9 +34,10 @@ MARKET = "_MARKET"
 # ===========================================================================
 # data sources (all read-only, all fail soft, cached per research run)
 class Sources:
-    def __init__(self, md, as_of, lookback_days: int = 7):
+    def __init__(self, md, as_of, lookback_days: int = 7, premarket: dict | None = None):
         self.md, self.as_of = md, as_of
         self.lookback = lookback_days
+        self.premarket = premarket        # pre-market run: {"as_of", "stocks": {...}, "futures": {...}}
         self.cache: dict = {}
         self.phase = "baseline"          # "baseline" (handed up front) or "lookup" (the model asked for it)
         self.seen: dict = {}              # every article returned this run, for the export
@@ -320,6 +321,20 @@ How to work:
 - Use only what the tools return. Never invent headlines, numbers, or events.
 - When you've finished researching, reply with the single word DONE."""
 
+PREMARKET_NOTE = """This is the PRE-MARKET run, before the 9:30 AM open. No trades happen now: the 10:00
+check uses your notes to decide. The packet has a "premarket" section:
+- each focus ticker's "premarket": pre_price (last trade before the open), prev_close, gap_pct (how far
+  it will open from yesterday's close if nothing changes) and pre_volume (shares traded so far; thin
+  pre-market volume makes a gap less reliable)
+- "index_futures": S&P 500 / Nasdaq-100 / Russell 2000 futures vs yesterday's close: the whole market's mood
+- "biggest_gaps_elsewhere_on_the_lists": other watchlist names that are moving
+For every gap of about 2% or more, work out WHY: look for a headline that explains it (earnings, guidance,
+an analyst action, a deal, a lawsuit), and compare it with the futures: a stock down 2% when the futures
+are down 2% is just the market; down 6% with futures flat is stock-specific news. Say what you found in
+key_points (e.g. "gapping up 5% pre-market on an earnings beat" or "down 3% pre-market, no news, in line
+with futures"). An unexplained big gap is a risk. Gaps often fade after the open, so don't treat a gap
+alone as a reason to turn bullish or bearish."""
+
 FINAL_PROMPT = """Now write your research notes as JSON.
 For each focus ticker (and any other ticker you researched), give your stance, conviction, a 1-2 sentence
 summary, key points, risks, and the next catalyst if any. You are shown your PREVIOUS opinion on each
@@ -433,6 +448,15 @@ def _preview(result: dict) -> list[str]:
 def baseline_packet(src: Sources, tickers: list[str]) -> dict:
     src.phase = "baseline"
     pk = {"market": src.get_market_overview(), "tickers": {}}
+    pm = src.premarket
+    if pm:
+        st = pm.get("stocks") or {}
+        skip = set(pm.get("exclude") or [])
+        others = sorted(((k, v) for k, v in st.items()
+                         if k not in tickers and k not in skip and v.get("gap_pct") is not None),
+                        key=lambda kv: -abs(kv[1]["gap_pct"]))
+        pk["premarket"] = {"as_of": pm.get("as_of"), "index_futures": pm.get("futures"),
+                           "biggest_gaps_elsewhere_on_the_lists": dict(others[:5])}
     for t in tickers:
         news = src.get_news(t, 4)
         pk["tickers"][t] = {
@@ -442,6 +466,8 @@ def baseline_packet(src: Sources, tickers: list[str]) -> dict:
             "headlines": [{k: a[k] for k in ("title", "publisher", "published", "via") if a.get(k)}
                           for a in news.get("articles", [])],
         }
+        if pm:
+            pk["tickers"][t]["premarket"] = (pm.get("stocks") or {}).get(t) or {"status": "no data"}
     return pk
 
 
@@ -467,7 +493,8 @@ class ResearchDesk:
         trail, err = [], None
         packet = baseline_packet(src, tickers)
         prev_view = {t: previous.get(t) for t in tickers + [MARKET] if previous.get(t)}
-        user = (f"Check: {check_label}. Date: {_day(src.as_of)}.\n"
+        user = (("" if not packet.get("premarket") else PREMARKET_NOTE + "\n\n") +
+                f"Check: {check_label}. Date: {_day(src.as_of)}.\n"
                 f"Focus tickers: {', '.join(tickers)}\n\n"
                 f"Your previous opinions (may be empty on the first run):\n{json.dumps(prev_view, default=str)}\n\n"
                 f"Baseline packet:\n{json.dumps(packet, default=str)}")
@@ -571,7 +598,13 @@ def for_reviewer(notes: dict | None, tickers: set[str]) -> dict | None:
     """Compact research context for the trade reviewer: market view + notes on the tickers in play."""
     if not notes:
         return None
-    return {"market": notes.get("market"),
-            "notes": [{k: n.get(k) for k in ("ticker", "stance", "conviction", "summary", "risks", "next_catalyst",
-                                             "changed_from_last", "change_reason")}
-                      for n in notes.get("tickers", []) if n["ticker"] in tickers]}
+    out = {"market": notes.get("market"),
+           "notes": [{k: n.get(k) for k in ("ticker", "stance", "conviction", "summary", "key_points", "risks",
+                                            "next_catalyst", "changed_from_last", "change_reason")}
+                     for n in notes.get("tickers", []) if n["ticker"] in tickers]}
+    pm = notes.get("premarket")     # this morning's pre-market snapshot (attached by the 10:00 check)
+    if pm:
+        out["premarket"] = {"as_of": pm.get("as_of"), "index_futures": pm.get("futures"),
+                            "gaps": {t: v for t, v in (pm.get("stocks") or {}).items()
+                                     if t in tickers and v.get("gap_pct") is not None}}
+    return out

@@ -185,7 +185,10 @@ def run_research_step(cfg, args, db, md, as_of, ts, check, preview, have_llm) ->
     rcfg = cfg.get("research") or {}
     if not rcfg.get("enabled") or args.no_ai or not have_llm or not any(b["use_ai"] for b in cfg["bots"]):
         return None, None
-    full = preview or check.get("time") in rcfg.get("full_checks", ["10:00"])
+    pm = db.get_meta("premarket") or {}
+    pm_today = pm if (pm.get("date") == dt.datetime.now(ET).date().isoformat() and pm.get("ok")) else None
+    # the pre-market run already did today's deep research, so the morning check only needs an update
+    full = preview or (check.get("time") in rcfg.get("full_checks", ["10:00"]) and not pm_today)
     budget = int(rcfg.get("max_tool_calls_full" if full else "max_tool_calls_update", 6 if full else 3))
     pfs = [Portfolio.from_dict(st) for b in cfg["bots"] if b["use_ai"] and (st := db.load_state(b["name"]))]
     if not preview:  # forward tests' holdings deserve research too
@@ -194,7 +197,8 @@ def run_research_step(cfg, args, db, md, as_of, ts, check, preview, have_llm) ->
             if fdb.get_meta("status") == "active":
                 pfs += [Portfolio.from_dict(st) for b in cfg["bots"] if b["use_ai"] and (st := fdb.load_state(b["name"]))]
     tickers = focus_tickers(cfg, md, as_of, pfs, int(rcfg.get("focus_max_tickers", 10)))
-    print(f"   🔎 Research ({'deep' if full else 'quick update'}, up to {budget} lookups): {', '.join(tickers)}")
+    print(f"   🔎 Research ({'deep' if full else 'quick update' + (' after the pre-market run' if pm_today else '')}, "
+          f"up to {budget} lookups): {', '.join(tickers)}")
     desk = ResearchDesk(cfg["ai"], rcfg)
     res = desk.run(Sources(md, as_of, int(rcfg.get("news_lookback_days", 7))), tickers,
                    db.previous_opinions(), budget, f"{check['label']} ({check['time']} ET)")
@@ -204,6 +208,8 @@ def run_research_step(cfg, args, db, md, as_of, ts, check, preview, have_llm) ->
     if not notes:
         print(f"      research failed ({res.get('error')}); the reviewer falls back to raw headlines")
         return None, res
+    if pm_today and check.get("time", "99") < "12:00":
+        notes["premarket"] = pm_today     # the trade review sees how each stock traded before the open
     m = notes.get("market") or {}
     print(f"      Looked up: {', '.join(t['tool'] + '(' + ', '.join(str(v) for v in t['args'].values()) + ')' for t in res['trail']) or 'baseline only'}"
           f"  [{res['latency_s']}s]")
@@ -212,6 +218,48 @@ def run_research_step(cfg, args, db, md, as_of, ts, check, preview, have_llm) ->
         if n.get("changed_from_last"):
             print(f"      ↺ {n['ticker']} now {n['stance']} ({n['conviction']:.2f}): {n.get('change_reason', '')}")
     return notes, res
+
+
+def fetch_premarket(cfg, md, now) -> dict:
+    """Pre-market prices for everything the bots might touch today, plus index futures."""
+    from .. import market_calendar
+    from ..data import premarket_quotes
+    from ..screener import held_symbols
+    today = now.date()
+    if not market_calendar.is_trading_day(today):
+        why = market_calendar.holiday_name(today) or "a weekend"
+        print(f"⚠ Today is {why}: the market is closed, so there's no real pre-market. Using the latest prices anyway.\n")
+    elif now.time() >= dt.time(9, 30):
+        print(f"⚠ It's {now:%H:%M} ET: the market is already open, so these are the last pre-open prices.\n")
+    # stocks the bots could trade today; core ETFs and the benchmark move with the market (the futures cover that)
+    syms = sorted(set(all_symbols(cfg, held_symbols())) - set(cfg["core"]["targets"]) - {cfg["benchmark"]})
+    # yesterday's official close from the daily prices, when they don't already include today
+    prev = {}
+    if md.last_date().date() < today:
+        for sym_ in syms:
+            p = md.price(sym_, md.last_date())
+            if p:
+                prev[sym_] = float(p)
+    try:
+        return {**premarket_quotes(syms, today, prev), "exclude": sorted(set(cfg["core"]["targets"]) | {cfg["benchmark"]})}
+    except Exception as e:
+        raise SystemExit(f"Couldn't get pre-market prices from Yahoo ({type(e).__name__}: {str(e)[:120]}).")
+
+
+def print_premarket(pm: dict, focus: list[str]):
+    print(f"== Pre-market as of {pm['as_of']}")
+    for name, v in (pm.get("futures") or {}).items():
+        print(f"   {name:<22} " + (f"{v['gap_pct']:+.2%}" if v.get("gap_pct") is not None else v.get("status", "?")))
+    rows = sorted(((t, v) for t, v in (pm.get("stocks") or {}).items() if v.get("gap_pct") is not None),
+                  key=lambda kv: -abs(kv[1]["gap_pct"]))
+    for t, v in rows[:12]:
+        star = "*" if t in focus else " "
+        print(f"  {star}{t:<7} {v['gap_pct']:+6.2%}  {v['prev_close']:>9.2f} → {v['pre_price']:<9.2f} "
+              f"{(v.get('pre_volume') or 0):>9,} sh  (last trade {v.get('last_trade', '?')})")
+    quiet = [t for t, v in (pm.get("stocks") or {}).items() if v.get("gap_pct") is None]
+    if quiet:
+        print(f"   no pre-market trades yet: {', '.join(sorted(quiet)[:15])}{' …' if len(quiet) > 15 else ''}")
+    print("   (* = researched in depth this run)\n")
 
 
 def cmd_research(cfg, args):
@@ -237,13 +285,21 @@ def cmd_research(cfg, args):
     else:
         pfs = [Portfolio.from_dict(st) for b in cfg["bots"] if b["use_ai"] and (st := db.load_state(b["name"]))]
         tickers = focus_tickers(cfg, md, as_of, pfs, int(rcfg.get("focus_max_tickers", 10)))
-    budget = int(rcfg.get("max_tool_calls_update" if args.quick else "max_tool_calls_full", 3 if args.quick else 8))
+    pm_mode = bool(getattr(args, "premarket", False))
+    quick = args.quick and not pm_mode
+    budget = int(rcfg.get("max_tool_calls_update" if quick else "max_tool_calls_full", 3 if quick else 8))
     srv = compute.available(cfg["ai"]["model"])
     if not srv:
         raise SystemExit(f"No compute server can run {cfg['ai']['model']} right now (python -m trader compute).")
-    print(f"Research refresh · {cfg['ai']['model']} on {srv.name} · {'quick' if args.quick else 'deep'}, up to {budget} lookups"
+    premarket = None
+    if pm_mode:
+        premarket = fetch_premarket(cfg, md, now)
+    kind = "pre-market" if pm_mode else ("quick" if quick else "deep")
+    print(f"Research refresh · {cfg['ai']['model']} on {srv.name} · {kind}, up to {budget} lookups"
           f" · prices as of {last}\nTickers: {', '.join(tickers)}\n")
-    src = Sources(md, as_of, int(rcfg.get("news_lookback_days", 7)))
+    if premarket:
+        print_premarket(premarket, tickers)
+    src = Sources(md, as_of, int(rcfg.get("news_lookback_days", 7)), premarket=premarket)
 
     print("== What the model is handed up front (baseline packet)")
     pk = baseline_packet(src, tickers)          # cached in `src`, so the run below reuses it
@@ -269,10 +325,16 @@ def cmd_research(cfg, args):
 
     print("\n== Research (the model picks what else to look up, then writes its notes)")
     desk = ResearchDesk(cfg["ai"], rcfg)
-    ts = f"{last.isoformat()} {now:%H:%M}"
-    res = desk.run(src, tickers, db.previous_opinions(), budget, f"manual refresh ({now:%H:%M} ET)")
+    # date the run by today (not the last price bar) so the pre-market run sorts with today's checks
+    ts = f"{(now.date() if pm_mode else last).isoformat()} {now:%H:%M}"
+    label = "Pre-market" if pm_mode else "Manual refresh"
+    res = desk.run(src, tickers, db.previous_opinions(), budget,
+                   f"pre-market ({now:%H:%M} ET, before the 9:30 open)" if pm_mode else f"manual refresh ({now:%H:%M} ET)")
     res["packet"] = pk
-    db.save_research(ts, "Manual refresh", cfg["ai"]["model"], res, md, as_of)
+    db.save_research(ts, label, cfg["ai"]["model"], res, md, as_of)
+    if premarket:
+        # the 10:00 check picks this up: its research becomes a quick update and the trade review sees the gaps
+        db.set_meta("premarket", {**premarket, "ok": bool(res.get("notes"))})
     db.commit()
     for t in res.get("trail") or []:
         print(f"   🔎 {t['tool']}({', '.join(f'{k}={v}' for k, v in t['args'].items())}) -> "
@@ -290,7 +352,8 @@ def cmd_research(cfg, args):
     for n in notes["tickers"]:
         ch = f"  ↺ changed: {n.get('change_reason')}" if n.get("changed_from_last") else ""
         print(f"   {n['ticker']:<6} {n['stance']:<8} {n['conviction']:.2f}  {n.get('summary', '')}{ch}")
-    print("\nSaved to the live account's Research tab as 'Manual refresh'. No trades were made.")
+    print(f"\nSaved to the live account's Research tab as '{label}'. No trades were made."
+          + (" The 10:00 check builds on it." if pm_mode else ""))
 
 
 def cmd_news(cfg, args):

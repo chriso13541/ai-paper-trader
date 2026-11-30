@@ -104,14 +104,14 @@ $("#rs-depth").addEventListener("click", e => { const b = e.target.closest("butt
 $("#rs-go").onclick = async () => {
   const btn = $("#rs-go"); btn.disabled = true;
   const r = await fetch("/api/research", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({deep: RS_DEPTH === "deep", tickers: $("#rs-tickers").value.trim() || null})});
+    body: JSON.stringify({deep: RS_DEPTH !== "quick", premarket: RS_DEPTH === "premarket", tickers: $("#rs-tickers").value.trim() || null})});
   const j = await r.json(); btn.disabled = false;
   if (!r.ok) { $("#rs-status").innerHTML = `<span class="loss">${esc(j.detail?.[0]?.msg || j.detail)}</span>`; return; }
   RS_LAST = j.job.id; pollStatus();
 };
 function renderResearchRefresh() {
   const el = $("#rs-status"); if (!el) return;
-  const j = (S.jobs || []).find(x => x.kind === "research");
+  const j = (S.jobs || []).find(x => x.kind === "research" || x.kind === "premarket");
   if (!j) { el.innerHTML = ""; return; }
   const logBtn = `<button class="btn sm" data-log="${esc(j.id)}" data-title="${esc(j.label)}">${j.running ? "Live log" : "Full log"}</button>`;
   if (j.running) {

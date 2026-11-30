@@ -216,6 +216,14 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
+**Pre-market research.** At 9:00 ET on trading days (when scheduled checks are on; holidays come from a
+built-in NYSE calendar), the AI researches before the open: each stock's pre-market price vs yesterday's
+close (the gap) and pre-market volume, S&P 500 / Nasdaq-100 / Russell 2000 futures, and overnight news. It's
+told to explain every gap of about 2% or more (news, or just the market moving) and to treat an unexplained
+gap as a risk. It never trades: the 10:00 check builds on it (its research becomes a quick update) and its
+trade review sees each stock's gap. Run it by hand with Research → Refresh research → Pre-market, or
+`python -m trader research --premarket`. Settings: `research.premarket` in config.yaml.
+
 **Updating.** On cobweb (and on a compute node), one command updates and restarts everything safely:
 
 ```bash
@@ -580,6 +588,7 @@ trader/
   llm.py               trade reviewer, prompt, JSON schema, anonymizer
   finnhub.py           Finnhub news + earnings calendar (optional second source, rate-limited)
   screener.py          weekly watchlist screen (index members from Wikipedia, Yahoo prices)
+  market_calendar.py   NYSE holidays and early closes (from the exchange's rules)
   compute.py           compute nodes: pairing + key pinning, signed calls, fallback, model lists, status
   risk.py              hard limits
   broker.py            Portfolio, Broker interface, PaperBroker

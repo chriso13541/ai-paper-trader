@@ -184,3 +184,78 @@ def today_et() -> dt.date:
         return dt.datetime.now(ZoneInfo("America/New_York")).date()
     except Exception:
         return dt.date.today()
+
+
+# --------------------------------------------------------------------------- pre-market
+FUTURES = {"ES=F": "S&P 500 futures", "NQ=F": "Nasdaq-100 futures", "RTY=F": "Russell 2000 futures"}
+
+
+def _et_index(idx):
+    import pandas as pd
+    idx = pd.DatetimeIndex(idx)
+    if idx.tz is None:
+        idx = idx.tz_localize("UTC")
+    return idx.tz_convert("America/New_York")
+
+
+def premarket_from_bars(close, volume, symbols, today: dt.date, prev_close: dict | None = None) -> dict:
+    """Pre-market picture from 5-minute bars that include extended hours.
+    close/volume: DataFrames (columns = symbols, index = bar times). For each symbol: the last price
+    before 9:30 today, the previous session's close (from `prev_close` if given, else the last regular-hours
+    bar of the previous day), the gap between them, and the shares traded before the open."""
+    out = {}
+    if close is None or len(close) == 0:
+        return out
+    close = close.copy()
+    close.index = _et_index(close.index)
+    vol = None
+    if volume is not None and len(volume):
+        vol = volume.copy()
+        vol.index = _et_index(vol.index)
+    open_t = dt.time(9, 30)
+    for sym in symbols:
+        if sym not in close.columns:
+            out[sym] = {"status": "no data"}
+            continue
+        s = close[sym].dropna()
+        days = s.index.date
+        pre = s[(days == today) & (s.index.time < open_t)]
+        prev_days = sorted({d for d in days if d < today})
+        pc = (prev_close or {}).get(sym)
+        if pc is None and prev_days:
+            from .market_calendar import early_close
+            last_day = s[days == prev_days[-1]]
+            close_t = early_close(prev_days[-1]) or dt.time(16, 0)     # half days close at 1:00 PM
+            reg = last_day[(last_day.index.time >= open_t) & (last_day.index.time < close_t)]
+            pc = float(reg.iloc[-1]) if len(reg) else float(last_day.iloc[-1])
+        if not len(pre):
+            out[sym] = {"status": "no pre-market trades yet", "prev_close": round(pc, 2) if pc else None}
+            continue
+        px = float(pre.iloc[-1])
+        row = {"prev_close": round(pc, 2) if pc else None, "pre_price": round(px, 2),
+               "gap_pct": round(px / pc - 1, 4) if pc else None, "last_trade": pre.index[-1].strftime("%H:%M")}
+        if vol is not None and sym in vol.columns:
+            v = vol[sym]
+            row["pre_volume"] = int(v[(v.index.date == today) & (v.index.time < open_t)].fillna(0).sum())
+        out[sym] = row
+    return out
+
+
+def premarket_quotes(symbols: list[str], today: dt.date | None = None, prev_close: dict | None = None) -> dict:
+    """Live pre-market prices for stocks + index futures from Yahoo (5-minute bars incl. extended hours).
+    Returns {"as_of", "stocks": {sym: {...}}, "futures": {name: {...}}}. Raises if Yahoo returns nothing."""
+    import yfinance as yf
+    from zoneinfo import ZoneInfo
+    now = dt.datetime.now(ZoneInfo("America/New_York"))
+    today = today or now.date()
+    syms = sorted(set(symbols))
+    raw = yf.download(syms + list(FUTURES), period="5d", interval="5m", prepost=True, progress=False,
+                      group_by="column", auto_adjust=False, threads=True)
+    if raw is None or raw.empty:
+        raise RuntimeError("Yahoo returned no intraday prices")
+    close = raw["Close"] if "Close" in raw else raw
+    volume = raw["Volume"] if "Volume" in raw else None
+    stocks = premarket_from_bars(close, volume, syms, today, prev_close)
+    fut = premarket_from_bars(close, None, list(FUTURES), today)
+    return {"as_of": now.strftime("%Y-%m-%d %H:%M ET"), "date": today.isoformat(), "stocks": stocks,
+            "futures": {FUTURES[k]: {kk: vv for kk, vv in v.items() if kk != "pre_volume"} for k, v in fut.items()}}

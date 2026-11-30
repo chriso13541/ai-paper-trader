@@ -572,19 +572,19 @@ def start_backtest(req: BacktestReq):
 class ResearchReq(BaseModel):
     deep: bool = True
     tickers: str | None = Field(default=None, max_length=200, pattern=r"^[A-Za-z0-9.,^\- ]*$")
+    premarket: bool = False
 
 
 @app.post("/api/research")
 def refresh_research(req: ResearchReq):
     """Run the AI research step now on the live account: same sources, model and prompts as a live
     check, but no trading. Results show in the Research tab as a 'Manual refresh'."""
-    extra = ["--quick"] if not req.deep else []
     t = ",".join(x.strip().upper() for x in (req.tickers or "").replace(" ", ",").split(",") if x.strip())
-    if t:
-        extra += ["--tickers", t]
+    extra = (["--quick"] if not req.deep and not req.premarket else []) + (["--tickers", t] if t else [])
+    kind = "premarket" if req.premarket else "research"
+    mode = "pre-market" if req.premarket else ("deep" if req.deep else "quick")
     try:
-        job = jobs_mod.start("research", extra, run="live",
-                             label=f"Research refresh ({'deep' if req.deep else 'quick'}{': ' + t if t else ''})")
+        job = jobs_mod.start(kind, extra, run="live", label=f"Research refresh ({mode}{': ' + t if t else ''})")
     except RuntimeError as e:
         raise HTTPException(409, str(e))
     return {"job": job}

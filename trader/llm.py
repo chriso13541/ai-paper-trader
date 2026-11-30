@@ -107,6 +107,10 @@ Principles:
 - If a "research" section is present, it holds the research analyst's current opinions (stance,
   conviction, risks, next catalyst) and market view. Weigh them: an imminent earnings date or a
   bearish high-conviction note is a reason to shrink or skip an entry; say so when it drives your verdict.
+- "research.premarket" (when present) is how each stock traded before today's open: gap_pct vs yesterday's
+  close, pre-market volume, and index futures. The analyst's key_points say whether news explains a gap.
+  Chasing a big unexplained gap up is risky (gaps often fade); a stock that gapped down on bad news
+  deserves caution on an entry. A gap in line with the futures is just the market.
 - "confidence" is how sure you are that your verdict is right (0 to 1). Be calibrated, not always 0.8.
 - You may list existing tactical or options positions in close_suggestions (never core ETFs),
   only if the provided data gives a clear reason. An empty list is a perfectly good answer.

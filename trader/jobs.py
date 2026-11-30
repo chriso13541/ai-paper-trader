@@ -35,15 +35,16 @@ COMMANDS = {
     "news":          ("Test news sources", ["news"], False),
     "research":      ("Research refresh", ["research"], True),
     "screen":        ("Watchlist screen", ["screen"], True),
+    "premarket":     ("Pre-market research", ["research", "--premarket"], True),
 }
 # jobs that write to live.db must never overlap each other
-LIVE_WRITERS = {"live", "schedule_on", "research"}
+LIVE_WRITERS = {"live", "schedule_on", "research", "premarket"}
 
 # Hard wall-clock limits. A job past its limit is stopped, so a compute node that stalls or drops off
 # Wi-Fi can't leave a live check hanging (and blocking the next one). Each model call already has its
 # own read timeout and deadline; this is the backstop. None = no limit (backtests can take hours).
 MAX_MINUTES = {"check": 5, "news": 5, "preview": 45, "live": 40, "research": 30, "export_all": 15,
-               "schedule_on": 5, "schedule_off": 5, "screen": 30, "backtest": None, "replay": None}
+               "schedule_on": 5, "schedule_off": 5, "screen": 30, "premarket": 30, "backtest": None, "replay": None}
 
 
 def _limit(kind: str) -> float | None:

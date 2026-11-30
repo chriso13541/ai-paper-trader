@@ -74,11 +74,17 @@ async function renderResearch() {
     const vix = mk["VIX (fear gauge)"]?.level;
     const tk = Object.entries(pk.tickers || {}).map(([t, d]) => {
       const p = d.price || {}, h = d.headlines || [];
-      return `<div class="tk"><b>${esc(t)}</b> <span class="muted">${p.price != null ? money(p.price) : esc(p.error || "")} · 1d ${pctS(p.ret_1d)} · 5d ${pctS(p.ret_5d)} · 1m ${pctS(p.ret_1m)}${p.rsi14 != null ? ` · RSI ${p.rsi14}` : ""}${d.earnings?.next_earnings ? ` · earnings ${esc(d.earnings.next_earnings)}` : ""}</span>
+      const g = d.premarket;
+      const gap = g ? (g.gap_pct != null ? ` · <b class="${g.gap_pct >= 0 ? "gain" : "loss"}">pre-market ${pctS(g.gap_pct)}</b>${g.pre_volume != null ? ` <span class="muted">(${Number(g.pre_volume).toLocaleString()} sh)</span>` : ""}` : ` · pre-market: ${esc(g.status || "–")}`) : "";
+      return `<div class="tk"><b>${esc(t)}</b> <span class="muted">${p.price != null ? money(p.price) : esc(p.error || "")} · 1d ${pctS(p.ret_1d)} · 5d ${pctS(p.ret_5d)} · 1m ${pctS(p.ret_1m)}${p.rsi14 != null ? ` · RSI ${p.rsi14}` : ""}${d.earnings?.next_earnings ? ` · earnings ${esc(d.earnings.next_earnings)}` : ""}</span>${gap}
         ${h.length ? `<ul>${h.map(headLi).join("")}</ul>` : `<div class="loss" style="font-size:12.5px">no headlines in the lookback window</div>`}</div>`;
     }).join("");
-    return `<details class="pk"><summary>What it was handed up front (baseline packet)</summary>
-      <div class="muted" style="font-size:13px;margin-top:6px">${esc(idx)}${vix != null ? ` · VIX ${vix}` : ""} · ${(mk.headlines || []).length} market headlines</div>
+    const pm = pk.premarket;
+    const pmHTML = !pm ? "" : `<div style="font-size:13px;margin-top:8px"><b>Before the open</b> <span class="muted">(as of ${esc(pm.as_of || "?")})</span>:
+      ${Object.entries(pm.index_futures || {}).map(([n, v]) => `${esc(n)} <b class="${(v.gap_pct || 0) >= 0 ? "gain" : "loss"}">${v.gap_pct != null ? pctS(v.gap_pct) : esc(v.status || "–")}</b>`).join(" · ")}
+      ${Object.keys(pm.biggest_gaps_elsewhere_on_the_lists || {}).length ? `<div class="muted">Also moving: ${Object.entries(pm.biggest_gaps_elsewhere_on_the_lists).map(([t, v]) => `${esc(t)} ${pctS(v.gap_pct)}`).join(" · ")}</div>` : ""}</div>`;
+    return `<details class="pk"${pm ? " open" : ""}><summary>What it was handed up front (baseline packet)</summary>
+      <div class="muted" style="font-size:13px;margin-top:6px">${esc(idx)}${vix != null ? ` · VIX ${vix}` : ""} · ${(mk.headlines || []).length} market headlines</div>${pmHTML}
       ${(mk.headlines || []).length ? `<ul>${mk.headlines.slice(0, 8).map(headLi).join("")}</ul>` : ""}${tk}</details>`;
   };
   $("#trail").innerHTML = R.runs.slice(0, 12).map((r, i) => `<div style="padding:10px 0;border-bottom:1px solid var(--grid)">

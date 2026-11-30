@@ -170,7 +170,7 @@ def cmd_scheduler(cfg, args):
     shows under Running now. On/off is a setting (dashboard button or install-/uninstall-schedule), so
     the service itself can stay enabled. If the machine was down at a check time, it catches up as long
     as it's still within live.window_minutes of that check."""
-    from .. import jobs, screener
+    from .. import jobs, market_calendar, screener
     if args.once:
         st = _service_schedule_status(cfg)
         print(json.dumps(st, indent=1))
@@ -211,6 +211,24 @@ def cmd_scheduler(cfg, args):
                 if last_note != str(e):
                     print(f"{now:%H:%M} ET: waiting - {e}", flush=True)
                     last_note = str(e)
+        # pre-market research (default 9:00 ET) on trading days: no trades, it sets up the 10:00 check
+        pmc = (cfg.get("research") or {}).get("premarket") or {}
+        if enabled and pmc.get("enabled", True) and (cfg.get("research") or {}).get("enabled") \
+                and market_calendar.is_trading_day(now.date()) and state.get("premarket_last") != now.date().isoformat():
+            try:
+                hh, mm = (int(x) for x in str(pmc.get("time", "09:00")).split(":"))
+            except ValueError:
+                hh, mm = 9, 0
+            start = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if start <= now < now.replace(hour=9, minute=30, second=0, microsecond=0):
+                try:
+                    j = jobs.start("premarket", label=f"Pre-market research ({hh:02d}:{mm:02d} ET)")
+                    state["premarket_last"] = now.date().isoformat()
+                    print(f"{now:%a %Y-%m-%d %H:%M} ET: started pre-market research (job {j['id']})", flush=True)
+                except RuntimeError as e:
+                    if last_note != str(e):
+                        print(f"{now:%H:%M} ET: pre-market research waiting - {e}", flush=True)
+                        last_note = str(e)
         # weekly watchlist screen (default Sunday 18:00 ET); suggestions wait for approval unless auto_apply
         if enabled and screener.due(cfg, now, state.get("screen_last")):
             try:
