@@ -47,6 +47,6 @@ def load_config(path: str | Path | None = None, schedule_edits: bool = True) -> 
 def all_symbols(cfg: dict, extra=()) -> list[str]:
     """Every ticker a run needs prices for. Live runs pass the bots' current holdings as `extra`, so a
     stock that has left the watchlist still gets prices (and its stops) until it's sold."""
-    syms = set(cfg["core"]["targets"]) | set(cfg["tactical"]["watchlist"])
+    syms = set(cfg["core"]["targets"]) | set(cfg["tactical"]["watchlist"]) | set(cfg.get("_value_watchlist") or [])
     syms |= set(cfg["options"]["watchlist"]) | {cfg["benchmark"]} | set(extra)
     return sorted(syms)

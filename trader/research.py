@@ -397,6 +397,8 @@ def focus_tickers(cfg, md, as_of, portfolios, limit: int) -> list[str]:
     opt_ok = any(options_allowed(cfg, pf.equity())[0] for pf in portfolios) if portfolios else \
         options_allowed(cfg, float(cfg.get("starting_cash") or 0))[0]
     pool = set(cfg["tactical"]["watchlist"]) | (set(cfg["options"]["watchlist"]) if opt_ok else set())
+    if any(b.get("use_ai") and b.get("watchlist") == "value" for b in cfg.get("bots", [])):
+        pool |= set(cfg.get("_value_watchlist") or [])     # the ai-value bot's candidates get researched too
     cands = []
     for sym in pool:
         if sym in seen or not md.has(sym):

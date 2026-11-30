@@ -216,6 +216,16 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
+**Value list and the ai-value bot.** A third bot, `ai-value`, has the same AI review as `ai` but buys from
+its own list, picked from every US-listed stock (Nasdaq's public screener) worth $300M+ and over $5: an
+uptrend (same chart rules), price-to-sales under 2, a healthy balance sheet (current ratio 1.2+, debt no
+bigger than equity; banks and insurers need ROE 8%+ instead) and a profit over the last 12 months.
+Fundamentals come from Finnhub (one call per stock, cached a week). It runs with the weekly screen; the
+first screen fills the empty list with up to 12 stocks, later ones swap at most 4. Tools -> Watchlist ->
+Value list shows it; `python -m trader screen --list value` runs it alone. Settings: `value_screen` in
+config.yaml. The main list and the rules/ai bots are untouched, so the three can be compared. ai-value is
+live-only (skipped in backtests: today's fundamentals would look into the past).
+
 **Schedule.** Tools → Schedule shows what runs next (pre-market research, trading checks, the weekly
 screen) and lets you change it: add, remove or move trading checks, pick which ones do deep research and
 which is the pre-close check, and set the pre-market and screen times. Edits are checked (checks between

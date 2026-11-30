@@ -27,6 +27,9 @@ bots:
     use_ai: true
     # starting_cash: 1000
     # model: qwen3:8b         # optional: this bot's own reviewer model (default: ai.model below)
+  - name: ai-value            # same AI review, but buys from the VALUE list: lesser-known stocks from the
+    use_ai: true              # whole US market with price-to-sales < 2, a healthy balance sheet and an
+    watchlist: value          # uptrend (see value_screen below). Live only: skipped in backtests.
   # Want to A/B test models in the same run? Add another AI bot with a different model, e.g.:
   # - name: ai-qwen3
   #   use_ai: true
@@ -88,6 +91,22 @@ screener:
   # size: 12                  # watchlist size to aim for (default: the current list's size)
   # extra: [PLTR, RKLB]       # always consider these too
   # exclude: [TSLA]           # never suggest these
+
+value_screen:
+  # The ai-value bot's list. Weekly (with the main screen) it takes every US-listed stock, keeps operating
+  # companies worth $300M+ over $5 that trade $5M+ a day, applies the same chart rules as the main list,
+  # then checks fundamentals (Finnhub, 1 call per stock, cached a week) for the best uptrends.
+  # Swap rules (max swaps, sector limit, AI news review, auto-approve) come from screener: above.
+  enabled: true
+  min_market_cap: 300000000   # $300M and up: small caps in, micro caps out
+  min_dollar_volume: 5000000  # at least $5M traded a day
+  max_ps: 2.0                 # price-to-sales under 2: you pay less than $2 for each $1 of yearly sales
+  min_current_ratio: 1.2      # balance sheet: current assets at least 1.2x the bills due within a year...
+  max_debt_equity: 1.0        # ...and debt no bigger than shareholders' equity
+  min_roe_financials: 8       # banks/insurers (where those two don't apply): return on equity 8%+ instead
+  require_profit: true        # profitable over the last 12 months
+  fundamentals_pool: 120      # how many of the best uptrends get their fundamentals checked each week
+  size: 12
 
 options:
   enabled: true               # false = never open options (existing ones still exit normally)

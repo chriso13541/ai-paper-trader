@@ -14,7 +14,7 @@ const store = (k, v) => { try { if (v === undefined) return localStorage.getItem
 const SERIES = ["--series-1", "--series-2", "--series-3", "--series-4"];
 const SLEEVES = [["core", "Core (safe)", "--series-1"], ["tactical", "Tactical stocks", "--series-2"],
                  ["options", "Options", "--series-3"], ["cash", "Cash", "--neutral"]];
-const PAGE_API_VERSION = 17;   // must match trader/__init__.py API_VERSION
+const PAGE_API_VERSION = 18;   // must match trader/__init__.py API_VERSION
 async function api(p, tries = 3) {
   for (let i = 0; ; i++) {
     let r;

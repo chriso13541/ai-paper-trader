@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -997,20 +997,29 @@ def _syms(xs) -> list[str]:
 
 
 @app.get("/api/watchlist")
-def watchlist():
-    """The active tactical watchlist, where it came from, the latest screen and its suggestions."""
+def watchlist(which: str = Query("main", alias="list")):
+    """One watchlist (main or value): its stocks, where they came from, the latest screen and its suggestions."""
     from trader import screener
+    if which not in screener.LISTS:
+        raise HTTPException(400, f"unknown list '{which}'")
+    lst = which
     cfg = load_config()
     st = compute.load_settings()
-    w = st.get("watchlist") or {}
-    s = screener.settings_of(cfg)
+    w = st.get(screener._KEY[lst]) or {}
+    s = screener.settings_of(cfg) if lst == "main" else screener.value_settings_of(cfg)
     running = [j for j in jobs_mod.list_jobs() if j["kind"] == "screen" and j["running"]]
-    return {"active": screener.active_watchlist(cfg), "config_list": cfg["tactical"]["watchlist"],
-            "source": w.get("source") or "config.yaml", "applied": w.get("applied"),
-            "held": sorted(screener.held_symbols()), "log": (st.get("watchlist_log") or [])[:12],
-            "latest": screener.latest(), "running": running[0] if running else None,
-            "screener": {k: s[k] for k in ("enabled", "universe", "day", "time", "auto_apply", "max_changes", "min_price",
-                                           "min_dollar_volume")},
+    value_bots = [b["name"] for b in cfg["bots"] if b.get("watchlist") == "value"]
+    return {"list": lst, "lists": screener.LISTS, "value_bots": value_bots,
+            "active": screener.active_watchlist(cfg, lst), "config_list": screener._config_list(cfg, lst),
+            "source": w.get("source") or ("config.yaml" if lst == "main" else "empty: filled by its first screen"),
+            "applied": w.get("applied"),
+            "held": sorted(screener.held_symbols()),
+            "log": [e for e in (st.get("watchlist_log") or []) if e.get("list", "main") == lst][:12],
+            "latest": screener.latest(lst), "running": running[0] if running else None,
+            "screener": {k: s.get(k) for k in ("enabled", "universe", "day", "time", "auto_apply", "max_changes", "min_price",
+                                               "min_dollar_volume", "min_market_cap", "max_ps", "min_current_ratio",
+                                               "max_debt_equity", "require_profit")},
+            "schedule": {k: screener.settings_of(cfg)[k] for k in ("enabled", "day", "time")},
             "universes": {k: v[0] for k, v in screener.UNIVERSES.items()},
             "scheduled": bool(st.get("schedule_enabled"))}
 
@@ -1020,27 +1029,35 @@ class WatchlistChange(BaseModel):
     remove: list[str] = []
 
 
+def _lst(name: str) -> str:
+    from trader import screener
+    if name not in screener.LISTS:
+        raise HTTPException(400, f"unknown list '{name}'")
+    return name
+
+
 @app.post("/api/watchlist/apply")
-def watchlist_apply(req: WatchlistChange):
+def watchlist_apply(req: WatchlistChange, which: str = Query("main", alias="list")):
     """Approve screen suggestions (or any hand edit): `remove` comes off, `add` goes on. Held stocks stay."""
     from trader import screener
+    lst = _lst(which)
     add, rem = _syms(req.add), _syms(req.remove)
     if not add and not rem:
         raise HTTPException(400, "nothing to change")
     held = screener.held_symbols()
-    return {"active": screener.apply(load_config(), add, rem), "kept_held": [r for r in rem if r in held]}
+    return {"active": screener.apply(load_config(), add, rem, lst=lst), "kept_held": [r for r in rem if r in held]}
 
 
 @app.post("/api/watchlist/reset")
-def watchlist_reset():
+def watchlist_reset(which: str = Query("main", alias="list")):
     from trader import screener
-    return {"active": screener.reset(load_config())}
+    return {"active": screener.reset(load_config(), _lst(which))}
 
 
 @app.post("/api/watchlist/dismiss")
-def watchlist_dismiss():
+def watchlist_dismiss(which: str = Query("main", alias="list")):
     from trader import screener
-    screener.dismiss()
+    screener.dismiss(_lst(which))
     return {"ok": True}
 
 

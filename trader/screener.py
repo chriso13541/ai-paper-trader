@@ -45,6 +45,8 @@ UNIVERSES = {
                                  ("html", "https://en.wikipedia.org/wiki/Nasdaq-100")]),
     "sp400": ("S&P 400 (mid caps)", [("html", "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies")]),
     "sp600": ("S&P 600 (small caps)", [("html", "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies")]),
+    # every stock listed on Nasdaq, NYSE and AMEX, with market cap, price and sector (Nasdaq's public screener)
+    "us_all": ("All US-listed stocks", [("json", "https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25&download=true")]),
 }
 UNIVERSE_DIR = RUNS_DIR / "universe"
 SCREEN_DIR = RUNS_DIR / "screener"
@@ -71,6 +73,34 @@ DEFAULTS = {
     "time": "18:00",
 }
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+VALUE_DEFAULTS = {
+    "enabled": True,
+    "min_market_cap": 300_000_000,   # $300M and up: small caps included, micro caps out
+    "min_price": 5.0,
+    "min_dollar_volume": 5_000_000,  # smaller companies trade less; $5M a day is still tradeable
+    "max_ps": 2.0,                   # price-to-sales under 2
+    "min_current_ratio": 1.2,        # current assets cover short-term bills with room to spare
+    "max_debt_equity": 1.0,          # debt no bigger than shareholders' equity
+    "min_roe_financials": 8.0,       # banks/insurers: current ratio and debt/equity don't apply; need ROE >= 8%
+    "require_profit": True,          # positive net margin over the last 12 months
+    "fundamentals_pool": 120,        # check fundamentals for this many of the best uptrends (1 Finnhub call each, cached a week)
+    "size": 12,
+    "exclude": [],
+}
+
+
+def value_settings_of(cfg: dict) -> dict:
+    """value_screen settings; swap rules (max_changes, keep_rank, sector limit, AI review, auto-apply,
+    schedule) come from screener: unless value_screen sets its own."""
+    base = settings_of(cfg)
+    s = {k: base[k] for k in ("max_changes", "keep_rank", "max_per_sector", "ai_review", "ai_pool", "auto_apply",
+                              "min_vol", "pinned_vol")}
+    s.update(VALUE_DEFAULTS)
+    s.update({k: v for k, v in (cfg.get("value_screen") or {}).items() if v is not None})
+    s["universe"] = ["us_all"]
+    s["extra"] = []
+    return s
 
 
 def settings_of(cfg: dict) -> dict:
@@ -153,6 +183,16 @@ def parse_members(page: str) -> list[dict]:
     return best
 
 
+def _num(v) -> float | None:
+    """'$1,234.5' / '1234' / 1234 -> 1234.5; blanks and 'NA' -> None."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(str(v).replace("$", "").replace(",", "").strip())
+    except ValueError:
+        return None
+
+
 def parse_json_members(text: str) -> list[dict]:
     """Any JSON reply that contains a list of rows with a "symbol" field (e.g. Nasdaq's list API)."""
     best = []
@@ -160,9 +200,12 @@ def parse_json_members(text: str) -> list[dict]:
     def walk(x):
         nonlocal best
         if isinstance(x, list) and x and all(isinstance(r, dict) for r in x[:5]) and "symbol" in x[0]:
-            rows = [{"symbol": _yahoo_symbol(str(r["symbol"])),
-                     "name": str(r.get("companyName") or r.get("name") or ""), "sector": str(r.get("sector") or "")}
-                    for r in x if r.get("symbol") and len(str(r["symbol"])) <= 8]
+            rows = [{"symbol": _yahoo_symbol(str(r["symbol"]).strip()),
+                     "name": str(r.get("companyName") or r.get("name") or "").strip(),
+                     "sector": str(r.get("sector") or "").strip(),
+                     **({"market_cap": _num(r.get("marketCap"))} if r.get("marketCap") not in (None, "") else {}),
+                     **({"last": _num(r.get("lastsale") or r.get("lastSale"))} if (r.get("lastsale") or r.get("lastSale")) else {})}
+                    for r in x if r.get("symbol") and len(str(r["symbol"]).strip()) <= 8]
             if len(rows) > len(best):
                 best = rows
         elif isinstance(x, dict):
@@ -202,8 +245,9 @@ def universe(name: str, refresh: bool = False) -> tuple[list[dict], str]:
         try:
             text = _fetch(url)
             members = parse_json_members(text) if kind == "json" else parse_members(text)
-            if len(members) < 50:
-                raise ValueError(f"only found {len(members)} members")
+            need = 1000 if name == "us_all" else 50       # a short reply means a truncated or changed page
+            if len(members) < need:
+                raise ValueError(f"only found {len(members)} members (expected {need}+)")
             path.write_text(json.dumps({"fetched": time.time(), "date": dt.date.today().isoformat(),
                                         "source": url, "members": members}))
             return members, f"{label}: {len(members)} stocks (list refreshed today)"
@@ -429,16 +473,101 @@ def ai_review(cfg: dict, cands: list[dict], current_rows: list[dict] | None = No
             "headlines": {i["ticker"]: i["headlines"] for i in items}}
 
 
+# =========================================================================== fundamentals (value list)
+FUND_CACHE = RUNS_DIR / "fundamentals.json"
+FUND_KEYS = ("psTTM", "psAnnual", "currentRatioQuarterly", "currentRatioAnnual", "totalDebt/totalEquityQuarterly",
+             "totalDebt/totalEquityAnnual", "netProfitMarginTTM", "netProfitMarginAnnual", "roeTTM", "roeRfy",
+             "marketCapitalization")
+_NAME_SKIP = re.compile(r"\b(warrants?|rights?|units?|preferred|depositary|notes due|acquisition corp)\b", re.I)
+
+
+def _first(m: dict, *keys):
+    for k in keys:
+        v = m.get(k)
+        if isinstance(v, (int, float)) and not (isinstance(v, float) and math.isnan(v)):
+            return float(v)
+    return None
+
+
+def fundamentals(symbols: list[str], max_calls: int) -> tuple[dict, int, list[str]]:
+    """Finnhub basic financials for each symbol, cached for 7 days in runs/fundamentals.json.
+    Returns ({symbol: metrics}, calls made, errors)."""
+    from . import finnhub
+    try:
+        cache = json.loads(FUND_CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    out, calls, errors = {}, 0, []
+    fresh = (dt.date.today() - dt.timedelta(days=7)).isoformat()
+    for sym in symbols:
+        c = cache.get(sym)
+        if c and c.get("at", "") >= fresh:
+            out[sym] = c["m"]
+            continue
+        if calls >= max_calls or not finnhub.api_key():
+            continue
+        try:
+            m = finnhub.metrics(sym)
+            calls += 1
+            out[sym] = {k: m.get(k) for k in FUND_KEYS if k in m}
+            cache[sym] = {"at": dt.date.today().isoformat(), "m": out[sym]}
+        except Exception as e:
+            calls += 1
+            errors.append(f"{sym}: {str(e)[:80]}")
+            if "401" in str(e) or "no Finnhub API key" in str(e):
+                break
+    try:
+        FUND_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        FUND_CACHE.write_text(json.dumps(cache))
+    except OSError:
+        pass
+    return out, calls, errors
+
+
+def value_check(m: dict | None, sector: str, vs: dict) -> tuple[dict, list[str]]:
+    """Price-to-sales, balance sheet and profitability. Returns (facts, reasons it fails)."""
+    if m is None:
+        return {}, ["no fundamentals checked (outside the top uptrends this week, or Finnhub unavailable)"]
+    ps = _first(m, "psTTM", "psAnnual")
+    cr = _first(m, "currentRatioQuarterly", "currentRatioAnnual")
+    de = _first(m, "totalDebt/totalEquityQuarterly", "totalDebt/totalEquityAnnual")
+    nm = _first(m, "netProfitMarginTTM", "netProfitMarginAnnual")
+    roe = _first(m, "roeTTM", "roeRfy")
+    facts = {"ps": ps, "current_ratio": cr, "debt_equity": de, "net_margin": nm, "roe": roe}
+    why = []
+    if ps is None:
+        why.append("no price-to-sales data")
+    elif ps <= 0 or ps > vs["max_ps"]:
+        why.append(f"price-to-sales {ps:.1f} (max {vs['max_ps']:g})")
+    fin = any(w in (sector or "").lower() for w in ("financ", "bank", "insur"))
+    if fin:
+        if roe is None or roe < vs["min_roe_financials"]:
+            why.append(f"financial company with ROE {'unknown' if roe is None else f'{roe:.0f}%'} "
+                       f"(needs {vs['min_roe_financials']:g}%+; current ratio and debt/equity don't apply to banks/insurers)")
+    else:
+        if cr is None:
+            why.append("no balance-sheet data (current ratio)")
+        elif cr < vs["min_current_ratio"]:
+            why.append(f"current ratio {cr:.2f} (min {vs['min_current_ratio']:g}): thin cover for short-term bills")
+        if de is not None and de > vs["max_debt_equity"]:
+            why.append(f"debt/equity {de:.2f} (max {vs['max_debt_equity']:g})")
+    if vs["require_profit"] and (nm is None or nm <= 0):
+        why.append("not profitable over the last 12 months" if nm is not None else "no profit-margin data")
+    return facts, why
+
+
 # =========================================================================== the screen
-def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None = None, ai: bool | None = None) -> dict:
-    s = settings_of(cfg)
+def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None = None, ai: bool | None = None,
+        lst: str = "main") -> dict:
+    value = lst == "value"
+    s = value_settings_of(cfg) if value else settings_of(cfg)
     if ai is not None:
         s["ai_review"] = ai
-    if universes:
+    if universes and not value:
         s["universe"] = [u for u in universes if u in UNIVERSES] or s["universe"]
     t = cfg["tactical"]
-    base = list(cfg.get("_config_watchlist") or t["watchlist"])
-    current = active_watchlist(cfg)
+    base = _config_list(cfg, lst)
+    current = active_watchlist(cfg, lst)
     size = int(s["size"] or len(current) or len(base) or 12)
     t0 = time.time()
 
@@ -451,6 +580,11 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
             failed.append(str(e))
             print(f"  skipping: {e}", flush=True)
             continue
+        if value:   # broad market: listed operating companies of a tradeable size only
+            before = len(ms)
+            ms = [m for m in ms if (m.get("market_cap") or 0) >= s["min_market_cap"] and (m.get("last") or 0) >= s["min_price"]
+                  and re.fullmatch(r"[A-Z]{1,5}(-[A-Z])?", m["symbol"]) and not _NAME_SKIP.search(m.get("name") or "")]
+            note = f"{note}; {len(ms)} worth ${s['min_market_cap'] / 1e6:,.0f}M+ and over ${s['min_price']:g} (of {before})"
         for m in ms:
             members.setdefault(m["symbol"], {**m, "index": []})["index"].append(u)
         notes.append(note)
@@ -461,6 +595,8 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
     for sym in current:   # always score the current list, even names outside the indexes
         members.setdefault(sym, {"symbol": sym, "name": "", "sector": "", "index": ["watchlist"]})
     skip = set(cfg["core"]["targets"]) | {cfg["benchmark"]} | {_yahoo_symbol(x) for x in s["exclude"]}
+    if value:   # the value list looks for stocks the main list doesn't already cover
+        skip |= set(active_watchlist(cfg))
     syms = sorted(m for m in members if m not in skip)
     print(f"Screening {len(syms)} stocks: " + "; ".join(notes), flush=True)
     closes, vols = _download(syms)
@@ -474,6 +610,29 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
         r.update(name=members[sym].get("name", ""), sector=members[sym].get("sector", ""), index=members[sym]["index"])
         rows.append(r)
     qual = sorted((r for r in rows if r["qualifies"]), key=lambda r: -r["score"])
+    fund_note = None
+    if value:
+        # value + quality: fundamentals for the best uptrends (and the current list), then keep only passers
+        want = [r["symbol"] for r in qual[:int(s["fundamentals_pool"])]] + [c for c in current if c not in
+                                                                             {r["symbol"] for r in qual[:int(s["fundamentals_pool"])]}]
+        print(f"Checking fundamentals (price-to-sales, balance sheet, profit) for {len(want)} uptrending stocks...", flush=True)
+        fm, calls, ferr = fundamentals(want, int(s["fundamentals_pool"]) + len(current))
+        passed = []
+        for r in rows:
+            if r["symbol"] not in fm and r["symbol"] not in want:
+                continue
+            facts, why = value_check(fm.get(r["symbol"]), r.get("sector") or (members.get(r["symbol"]) or {}).get("sector", ""), s)
+            r["fundamentals"] = facts
+            if why:
+                r["why"] = list(r.get("why") or []) + why
+                r["qualifies"] = False
+            elif r.get("qualifies"):
+                passed.append(r)
+        fund_note = {"checked": len(want), "finnhub_calls": calls, "errors": ferr[:5],
+                     "passed": len(passed), "uptrends": len(qual)}
+        if not fm and ferr:
+            raise RuntimeError("Couldn't get any fundamentals from Finnhub: " + "; ".join(ferr[:3]))
+        qual = sorted(passed, key=lambda r: -r["score"])
     for i, r in enumerate(qual, 1):
         r["rank"] = i
     by = {r["symbol"]: r for r in rows}
@@ -520,7 +679,9 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
         cands = keep_c
     review, rejected = None, []
     if s["ai_review"] and cands:
-        pool = cands[:max(1, int(s["ai_pool"]))]
+        # review enough names to fill what's needed even after a few vetoes (an empty list needs `size`)
+        need = size if not current else int(s["max_changes"])
+        pool = cands[:max(1, int(s["ai_pool"]), need + 4)]
         print(f"AI review of the top {len(pool)} new names (reading their news)...", flush=True)
         try:
             review = ai_review(cfg, pool)
@@ -541,8 +702,9 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
         return (sum(1 for c in current if c not in drops and c != drop_next and sec(c) == sname)
                 + sum(1 for a in adds if sec(a) == sname))
     room = max(0, size - len(current))
+    max_changes = size if not current else int(s["max_changes"])    # an empty list gets filled in one go
     for r in cands:
-        if len(adds) >= s["max_changes"]:
+        if len(adds) >= max_changes:
             break
         sym, sname = r["symbol"], sec(r["symbol"])
         if room > 0:
@@ -597,6 +759,7 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
         "drops": [{"symbol": d, "why": drop_reason(d), **{k: (by.get(d) or {}).get(k) for k in ("ret_3m", "score", "rank", "price")}}
                   for d in drops],
         "current_rows": [by.get(c) or {"symbol": c} for c in current],
+        "list": lst, "list_name": LISTS[lst], "fundamentals": fund_note,
         "top": qual[:30],
         "sector_skipped": sector_skipped[:12],
         "sectors": {c: sec(c) for c in set(current) | set(adds)},
@@ -609,13 +772,13 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
         "status": "pending" if (adds or drops) else "no changes",
     }
     SCREEN_DIR.mkdir(parents=True, exist_ok=True)
-    (SCREEN_DIR / f"screen_{dt.datetime.now():%Y%m%d_%H%M}.json").write_text(json.dumps(out, indent=1))
-    LATEST.write_text(json.dumps(out, indent=1))
+    (SCREEN_DIR / f"screen{'' if lst == 'main' else '_' + lst}_{dt.datetime.now():%Y%m%d_%H%M}.json").write_text(json.dumps(out, indent=1))
+    _latest_path(lst).write_text(json.dumps(out, indent=1))
     # auto-apply only when the AI review ran cleanly (or is turned off), and at most max_changes automatic
     # swaps per 7 days however often the screen runs; anything held back waits for you on the Watchlist page
     if s["auto_apply"] and (adds or drops):
-        used = recent_auto_swaps()
-        budget = max(0, int(s["max_changes"]) - used)
+        used = recent_auto_swaps(lst=lst)
+        budget = max(0, (size if not current else int(s["max_changes"])) - used)
         out["auto_budget"] = {"used_7d": used, "limit": int(s["max_changes"]), "left": budget}
         if (review or {}).get("error"):
             out["held_back"] = "Not applied automatically because the AI review failed; approve by hand or rerun."
@@ -628,54 +791,84 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
             d_ = [d for _, d in take if d]
             if len(take) == len(pairs):           # everything fits: include any size trims too
                 d_ = list(drops)
-            apply(cfg, a_, d_, source="screener (auto)")
+            apply(cfg, a_, d_, source="screener (auto)", lst=lst)
             out["status"] = "applied"
             out["applied"] = {"adds": a_, "drops": d_, "at": dt.datetime.now().isoformat(timespec="seconds")}
             if len(take) < len(pairs):
                 out["held_back"] = (f"Applied {len(take)} of {len(pairs)} swaps automatically (limit {s['max_changes']} "
                                     f"per 7 days, {used} already used). The rest weren't applied.")
-        LATEST.write_text(json.dumps(out, indent=1))
+        _latest_path(lst).write_text(json.dumps(out, indent=1))
     return out
 
 
-def recent_auto_swaps(days: int = 7) -> int:
-    """How many names the screener added automatically in the last `days` days (manual approvals don't count)."""
+# =========================================================================== the lists
+# "main": the tactical watchlist the rules and ai bots trade (settings["watchlist"]["tactical"]; falls back to
+#         config.yaml's tactical.watchlist). "value": the broad-market value + quality + momentum list that the
+#         ai-value bot trades (settings["value_watchlist"]["tactical"]; starts empty, filled by its screen).
+LISTS = {"main": "Main list", "value": "Value list"}
+_KEY = {"main": "watchlist", "value": "value_watchlist"}
+
+
+def _latest_path(lst: str = "main"):
+    return LATEST if lst == "main" else SCREEN_DIR / f"latest_{lst}.json"
+
+
+def _config_list(cfg: dict, lst: str = "main") -> list[str]:
+    if lst != "main":
+        return []
+    return list(cfg.get("_config_watchlist") or cfg["tactical"]["watchlist"])
+
+
+def recent_auto_swaps(days: int = 7, lst: str = "main") -> int:
+    """How many names the screener added automatically to this list in the last `days` days
+    (manual approvals don't count)."""
     from .compute import load_settings
     cutoff = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="seconds")
     return sum(len(e.get("added") or []) for e in load_settings().get("watchlist_log") or []
-               if str(e.get("by", "")).startswith("screener (auto)") and str(e.get("at", "")) >= cutoff)
+               if str(e.get("by", "")).startswith("screener (auto)") and str(e.get("at", "")) >= cutoff
+               and e.get("list", "main") == lst)
 
 
-# =========================================================================== the active list
-def active_watchlist(cfg: dict) -> list[str]:
+def active_watchlist(cfg: dict, lst: str = "main") -> list[str]:
     from .compute import load_settings
-    w = (load_settings().get("watchlist") or {}).get("tactical")
-    return list(w) if w else list(cfg.get("_config_watchlist") or cfg["tactical"]["watchlist"])
+    w = (load_settings().get(_KEY[lst]) or {}).get("tactical")
+    return list(w) if w else _config_list(cfg, lst)
 
 
 def effective(cfg: dict) -> dict:
-    """cfg with the approved tactical watchlist (live checks, previews, research, forward tests).
-    Keeps config.yaml's list under _config_watchlist."""
+    """cfg with the approved watchlists (live checks, previews, research, forward tests).
+    Keeps config.yaml's list under _config_watchlist and the value list under _value_watchlist."""
     out = copy.deepcopy(cfg)
-    out["_config_watchlist"] = list(cfg.get("_config_watchlist") or cfg["tactical"]["watchlist"])
+    out["_config_watchlist"] = _config_list(cfg)
     out["tactical"]["watchlist"] = active_watchlist(cfg)
+    out["_value_watchlist"] = active_watchlist(cfg, "value")
     return out
 
 
-def latest() -> dict | None:
+def bot_config(cfg: dict, bot: dict) -> dict:
+    """The config one bot trades with: a bot with `watchlist: value` buys from the value list instead."""
+    lst = bot.get("watchlist")
+    if lst not in (None, "main") and lst in LISTS:
+        out = copy.deepcopy(cfg)
+        out["tactical"]["watchlist"] = list(cfg.get(f"_{lst}_watchlist") or active_watchlist(cfg, lst))
+        return out
+    return cfg
+
+
+def latest(lst: str = "main") -> dict | None:
     try:
-        return json.loads(LATEST.read_text())
+        return json.loads(_latest_path(lst).read_text())
     except (OSError, ValueError):
         return None
 
 
 def _log_change(s: dict, entry: dict):
     s.setdefault("watchlist_log", []).insert(0, entry)
-    s["watchlist_log"] = s["watchlist_log"][:30]
+    s["watchlist_log"] = s["watchlist_log"][:40]
 
 
-def apply(cfg: dict, adds: list[str], drops: list[str], source: str = "you (dashboard)") -> list[str]:
-    """Approve changes: drops come off the active list, adds go on. Held stocks are never dropped."""
+def apply(cfg: dict, adds: list[str], drops: list[str], source: str = "you (dashboard)", lst: str = "main") -> list[str]:
+    """Approve changes: drops come off the list, adds go on. Held stocks are never dropped."""
     from .compute import _edit_settings
     held = held_symbols()
     adds = [_yahoo_symbol(a) for a in adds if a]
@@ -683,39 +876,39 @@ def apply(cfg: dict, adds: list[str], drops: list[str], source: str = "you (dash
     result = {}
 
     def edit(s):
-        cur = list((s.get("watchlist") or {}).get("tactical") or
-                   cfg.get("_config_watchlist") or cfg["tactical"]["watchlist"])
+        cur = list((s.get(_KEY[lst]) or {}).get("tactical") or _config_list(cfg, lst))
         new = [c for c in cur if c not in drops] + [a for a in adds if a not in cur]
-        s["watchlist"] = {"tactical": new, "applied": dt.datetime.now().isoformat(timespec="seconds"), "source": source}
-        _log_change(s, {"at": s["watchlist"]["applied"], "by": source,
+        s[_KEY[lst]] = {"tactical": new, "applied": dt.datetime.now().isoformat(timespec="seconds"), "source": source}
+        _log_change(s, {"at": s[_KEY[lst]]["applied"], "by": source, "list": lst,
                         "added": [a for a in adds if a not in cur], "removed": [d for d in drops if d in cur]})
         result["list"] = new
     _edit_settings(edit)
-    lt = latest()
+    lt = latest(lst)
     if lt and lt.get("status") == "pending":
         lt["status"] = "applied"
         lt["applied"] = {"adds": adds, "drops": drops, "at": dt.datetime.now().isoformat(timespec="seconds")}
-        LATEST.write_text(json.dumps(lt, indent=1))
+        _latest_path(lst).write_text(json.dumps(lt, indent=1))
     return result["list"]
 
 
-def reset(cfg: dict) -> list[str]:
+def reset(cfg: dict, lst: str = "main") -> list[str]:
     from .compute import _edit_settings
 
     def edit(s):
-        if s.get("watchlist"):
-            _log_change(s, {"at": dt.datetime.now().isoformat(timespec="seconds"), "by": "reset to config.yaml",
+        if s.get(_KEY[lst]):
+            _log_change(s, {"at": dt.datetime.now().isoformat(timespec="seconds"), "list": lst,
+                            "by": "reset to config.yaml" if lst == "main" else "cleared",
                             "added": [], "removed": []})
-        s.pop("watchlist", None)
+        s.pop(_KEY[lst], None)
     _edit_settings(edit)
-    return list(cfg.get("_config_watchlist") or cfg["tactical"]["watchlist"])
+    return _config_list(cfg, lst)
 
 
-def dismiss() -> None:
-    lt = latest()
+def dismiss(lst: str = "main") -> None:
+    lt = latest(lst)
     if lt and lt.get("status") == "pending":
         lt["status"] = "dismissed"
-        LATEST.write_text(json.dumps(lt, indent=1))
+        _latest_path(lst).write_text(json.dumps(lt, indent=1))
 
 
 def due(cfg: dict, now: dt.datetime, last_run: str | None) -> bool:

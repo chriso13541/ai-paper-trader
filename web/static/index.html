@@ -244,10 +244,15 @@
             <div id="sc-msg" style="font-size:13.5px;margin-top:8px"></div>
           </div></div>
 
-        <div class="card" data-group="watchlist"><div class="hd"><h2>Tactical watchlist</h2>
+        <div class="card" data-group="watchlist"><div class="hd"><div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><h2 id="wl-title">Tactical watchlist</h2>
+              <div class="seg" id="wl-lists" role="group" aria-label="Which watchlist"><button data-list="main" aria-pressed="true">Main list</button><button data-list="value" aria-pressed="false">Value list</button></div></div>
             <div style="display:flex;gap:8px"><button class="btn primary" id="wl-screen">Run screen now</button><button class="btn" id="wl-reset">Reset to config.yaml</button></div></div>
           <div class="bd">
-            <p class="muted" style="margin:0 0 12px;font-size:13.5px">The stocks the tactical bot is allowed to buy. Live checks, previews, research and forward tests use this list;
+            <p class="muted" id="wl-about-value" style="margin:0 0 12px;font-size:13.5px;display:none">The stocks the <b id="wl-vbots">ai-value</b> bot is allowed to buy, picked from <b>every US-listed stock</b>
+              worth $300M or more: an uptrend (same chart rules as the main list), <b>price-to-sales under 2</b>, a <b>healthy balance sheet</b>
+              (current ratio 1.2+, debt no bigger than equity; banks and insurers need ROE 8%+ instead) and <b>a profit</b> over the last 12 months.
+              Fundamentals come from Finnhub. The main list and its two bots are untouched, so you can compare.</p>
+            <p class="muted" id="wl-about-main" style="margin:0 0 12px;font-size:13.5px">The stocks the tactical bot is allowed to buy. Live checks, previews, research and forward tests use this list;
               backtests keep <code>config.yaml</code>'s list (a list picked with today's prices would let a backtest see the future). Stocks the bots hold are never removed until sold.</p>
             <div id="wl-active"></div>
             <div class="rs-row" style="margin-top:12px">

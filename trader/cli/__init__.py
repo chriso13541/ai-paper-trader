@@ -199,9 +199,12 @@ def main(argv=None):
     sc.add_argument("--apply", action="store_true", help="apply the suggested changes right away")
     sc.add_argument("--refresh", action="store_true", help="re-download the index member lists now (normally monthly)")
     sc.add_argument("--no-ai", action="store_true", help="skip the AI review of the picks (numbers only)")
+    sc.add_argument("--list", choices=["main", "value", "both"], default="both",
+                    help="which list to screen (default both: main = S&P 500/Nasdaq-100, value = all US stocks with P/S, balance-sheet and profit checks)")
     wl = sub.add_parser("watchlist", help="show the active tactical watchlist, or add/remove/reset/apply")
     wl.add_argument("action", nargs="?", choices=["show", "add", "remove", "reset", "apply"])
     wl.add_argument("symbols", nargs="*")
+    wl.add_argument("--list", choices=["main", "value"], default="main", help="which watchlist (default main)")
     nw = sub.add_parser("news", help="test the research news sources against Yahoo right now")
     nw.add_argument("tickers", nargs="*", help="tickers to test (default: SPY + first watchlist stock)")
     mp = sub.add_parser("models", help="list the AI models installed on a compute server")

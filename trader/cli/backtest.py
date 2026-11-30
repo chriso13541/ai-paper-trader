@@ -94,6 +94,11 @@ def run_backtest(cfg, start, end, name=None, no_ai=False, synthetic=False, cash=
     for b in cfg["bots"]:
         if no_ai and b["use_ai"]:
             continue
+        if b.get("watchlist") not in (None, "main"):
+            # its list is picked from today's fundamentals: replaying it in the past would see the future
+            print(f"   {b['name']}: skipped in backtests (it trades the screened {b['watchlist']} list, "
+                  "which is picked with today's data)")
+            continue
         rv = _reviewer(cfg, cfg["ai"].get("anonymize_in_backtest", True), b.get("model")) if b["use_ai"] else None
         runners.append(BotRunner(b["name"], b["use_ai"], cfg, md, opts, db, rv,
                                  starting_cash=cash_map[b["name"]], narrator=nar,

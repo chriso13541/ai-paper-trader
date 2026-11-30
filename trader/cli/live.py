@@ -157,7 +157,9 @@ def run_account(cfg, args, db, md, opts, as_of, ts, check, notes, nar):
         st = db.load_state(b["name"])
         pf = Portfolio.from_dict(st) if st else None
         rv = _reviewer(cfg, anonymize=False, model=b.get("model"), required=False) if b["use_ai"] else None
-        r = BotRunner(b["name"], b["use_ai"], cfg, md, opts, db, rv, portfolio=pf, fetch_news=notes is None,
+        from ..screener import bot_config
+        bcfg = bot_config(cfg, b)       # a bot with `watchlist: value` buys from the value list
+        r = BotRunner(b["name"], b["use_ai"], bcfg, md, opts, db, rv, portfolio=pf, fetch_news=notes is None,
                       starting_cash=stored_cash.get(b["name"], default_cash[b["name"]]), narrator=nar,
                       contribution=contrib_map[b["name"]])
         if b["use_ai"]:

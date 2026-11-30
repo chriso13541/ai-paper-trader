@@ -400,3 +400,14 @@ def matching(arts: list[dict], query: str) -> list[dict]:
         return arts
     return [a for a in arts
             if any(w in f"{a.get('title', '')} {a.get('summary') or ''}".lower() for w in words)]
+
+
+# --------------------------------------------------------------------------- fundamentals
+def metrics(symbol: str) -> dict:
+    """Basic financials (/stock/metric?metric=all): price-to-sales, current ratio, debt/equity, margins, ROE...
+    One call per stock. Raises FinnhubError."""
+    raw = _get("/stock/metric", symbol=symbol.upper(), metric="all")
+    m = (raw or {}).get("metric") if isinstance(raw, dict) else None
+    if not isinstance(m, dict):
+        raise FinnhubError(f"unexpected metric reply: {str(raw)[:120]}")
+    return m
