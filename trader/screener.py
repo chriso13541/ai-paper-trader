@@ -313,6 +313,7 @@ def _rsi(h: pd.Series, n: int = 14) -> float:
 def evaluate(sym: str, h: pd.Series, vol: pd.Series | None, t: dict, s: dict) -> dict:
     """The bot's own entry checks for one stock, plus liquidity and a momentum score."""
     h = h.dropna()
+    h = h[h > 0]                 # Yahoo sometimes has a 0 or negative price for a day: bad data, not a real price
     row = {"symbol": sym}
     if len(h) < 210:
         row.update(qualifies=False, eligible=False, why=["less than ~10 months of price history"])
@@ -323,7 +324,10 @@ def evaluate(sym: str, h: pd.Series, vol: pd.Series | None, t: dict, s: dict) ->
     ret_3m = px / float(h.iloc[-63]) - 1
     ret_6m = px / float(h.iloc[-126]) - 1 if len(h) >= 126 else None
     rets = np.log(h).diff().dropna()
-    vol_3m = float(rets.iloc[-63:].std() * math.sqrt(252)) or 1e-9
+    vol_3m = float(rets.iloc[-63:].std() * math.sqrt(252))
+    if not math.isfinite(vol_3m) or vol_3m <= 0:
+        row.update(qualifies=False, eligible=False, why=["price history too patchy to measure (bad data from Yahoo)"])
+        return row
     rsi = _rsi(h)
     dv = None
     if vol is not None:
