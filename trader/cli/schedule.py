@@ -170,7 +170,7 @@ def cmd_scheduler(cfg, args):
     shows under Running now. On/off is a setting (dashboard button or install-/uninstall-schedule), so
     the service itself can stay enabled. If the machine was down at a check time, it catches up as long
     as it's still within live.window_minutes of that check."""
-    from .. import jobs
+    from .. import jobs, screener
     if args.once:
         st = _service_schedule_status(cfg)
         print(json.dumps(st, indent=1))
@@ -210,6 +210,16 @@ def cmd_scheduler(cfg, args):
             except RuntimeError as e:   # a live check is already running: try again shortly
                 if last_note != str(e):
                     print(f"{now:%H:%M} ET: waiting - {e}", flush=True)
+                    last_note = str(e)
+        # weekly watchlist screen (default Sunday 18:00 ET); suggestions wait for approval unless auto_apply
+        if enabled and screener.due(cfg, now, state.get("screen_last")):
+            try:
+                j = jobs.start("screen", label="Weekly watchlist screen")
+                state["screen_last"] = now.isoformat(timespec="seconds")
+                print(f"{now:%a %Y-%m-%d %H:%M} ET: started the weekly watchlist screen (job {j['id']})", flush=True)
+            except RuntimeError as e:
+                if last_note != str(e):
+                    print(f"{now:%H:%M} ET: screen waiting - {e}", flush=True)
                     last_note = str(e)
         t_next, c_next = next_check(cfg, now)
         state.update(pid=os.getpid(), heartbeat=time.time(), enabled=enabled, done=done,

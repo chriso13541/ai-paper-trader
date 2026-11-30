@@ -86,7 +86,8 @@ def live_once(cfg, args, check: dict | None = None, db_path: Path = LIVE_DB, pre
     check = check or ({"time": now.strftime("%H:%M"), "label": "preview (not a real trade, live account untouched)",
                        "close": True} if preview else match_check(cfg, now))
 
-    syms = all_symbols(cfg)
+    from ..screener import held_symbols
+    syms = all_symbols(cfg, held_symbols())   # holdings too, even if the screener took them off the list
     md = MarketData.from_yfinance(syms, start=str(now.date() - dt.timedelta(days=30)), live=True)
     last = md.last_date().date()
     if last != now.date() and not args.force and not preview:
@@ -225,7 +226,8 @@ def cmd_research(cfg, args):
     cfg = with_model(cfg, db.get_meta("model"))
     now = dt.datetime.now(ET)
     try:
-        md = MarketData.from_yfinance(all_symbols(cfg), start=str(now.date() - dt.timedelta(days=30)), live=True)
+        from ..screener import held_symbols
+        md = MarketData.from_yfinance(all_symbols(cfg, held_symbols()), start=str(now.date() - dt.timedelta(days=30)), live=True)
         as_of, last = md.last_date(), md.last_date().date()
     except Exception as e:
         raise SystemExit(f"Couldn't get prices from Yahoo Finance ({type(e).__name__}). Check the internet connection, "

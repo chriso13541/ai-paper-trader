@@ -74,6 +74,7 @@ function switchTab(t) {
   $("#tabs [aria-selected=true]")?.scrollIntoView({inline: "nearest", block: "nearest"});
   if (S.sum) (t === "summary" ? renderSummary() : renderTab());
   if (t === "tools" && S.cfg) { pollStatus(); loadForwards(); }
+  if (t === "tools" && S.toolsGroup === "watchlist" && typeof renderWatchlist === "function") renderWatchlist();
   if (t === "tools" && S.run) $("#dl-tools").innerHTML = dlButtons(S.run);
   window.scrollTo({top: 0});
 }

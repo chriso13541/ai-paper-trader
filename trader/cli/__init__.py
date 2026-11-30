@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 
-from .. import compute, finnhub
+from .. import compute, finnhub, screener
 from ..config import load_config
 from .common import (  # noqa: F401
     ET,
@@ -91,6 +91,7 @@ from .schedule import (  # noqa: F401
     schedule_status,
     use_launchd,
 )
+from .screen import cmd_screen, cmd_watchlist  # noqa: F401
 from .serve import (  # noqa: F401
     _dash_opts,
     cmd_install_dashboard,
@@ -99,6 +100,9 @@ from .serve import (  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
+LIVE_LIST_CMDS = {"live", "preview", "research", "forward", "check", "news", "screen", "watchlist"}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="trader", description="AI paper-trading sandbox")
     ap.add_argument("--config", help="path to config.yaml")
@@ -188,6 +192,13 @@ def main(argv=None):
     rs = sub.add_parser("research", help="run the AI research step now (no trading) and show everything it saw")
     rs.add_argument("--quick", action="store_true", help="quick update budget instead of a deep run")
     rs.add_argument("--tickers", help="comma list instead of the usual focus tickers, e.g. NVDA,AAPL")
+    sc = sub.add_parser("screen", help="rank a big set of stocks with the bot's entry rules and suggest watchlist changes")
+    sc.add_argument("--universe", help="comma list of: " + ", ".join(screener.UNIVERSES) + " (default: screener.universe)")
+    sc.add_argument("--apply", action="store_true", help="apply the suggested changes right away")
+    sc.add_argument("--refresh", action="store_true", help="re-download the index member lists now (normally monthly)")
+    wl = sub.add_parser("watchlist", help="show the active tactical watchlist, or add/remove/reset/apply")
+    wl.add_argument("action", nargs="?", choices=["show", "add", "remove", "reset", "apply"])
+    wl.add_argument("symbols", nargs="*")
     nw = sub.add_parser("news", help="test the research news sources against Yahoo right now")
     nw.add_argument("tickers", nargs="*", help="tickers to test (default: SPY + first watchlist stock)")
     mp = sub.add_parser("models", help="list the AI models installed on a compute server")
@@ -219,7 +230,12 @@ def main(argv=None):
     cfg = load_config(args.config)
     compute.configure(cfg)
     finnhub.configure(cfg)
-    {"check": cmd_check, "backtest": cmd_backtest, "live": cmd_live, "preview": cmd_preview, "export": cmd_export,
+    if args.cmd in LIVE_LIST_CMDS:
+        # live work uses the approved watchlist (screener); backtests keep config.yaml's list, since a
+        # list picked with today's prices would let them see the future
+        cfg = screener.effective(cfg)
+    {"screen": cmd_screen, "watchlist": cmd_watchlist,
+     "check": cmd_check, "backtest": cmd_backtest, "live": cmd_live, "preview": cmd_preview, "export": cmd_export,
      "contribution": cmd_contribution, "forward": cmd_forward, "models": cmd_models, "model": cmd_model,
      "replay": cmd_replay, "news": cmd_news, "research": cmd_research, "compute": cmd_compute, "scheduler": cmd_scheduler,
      "install-services": cmd_install_services,

@@ -362,7 +362,8 @@ NOTES_SCHEMA = {
 
 # ===========================================================================
 def focus_tickers(cfg, md, as_of, portfolios, limit: int) -> list[str]:
-    """What to research: holdings in the risk sleeves first, then the most active watchlist names."""
+    """What to research: holdings in the risk sleeves first, then the most active watchlist names
+    (the options watchlist only when an account is allowed to open options)."""
     from .strategy import signals
     held, seen = [], set()
     for pf in portfolios:
@@ -371,8 +372,14 @@ def focus_tickers(cfg, md, as_of, portfolios, limit: int) -> list[str]:
             if p.bucket != "core" and u not in seen:
                 held.append(u)
                 seen.add(u)
+    # the options list only matters once an account can trade options; until then every research slot
+    # goes to stocks the bots can actually buy
+    from .strategy import options_allowed
+    opt_ok = any(options_allowed(cfg, pf.equity())[0] for pf in portfolios) if portfolios else \
+        options_allowed(cfg, float(cfg.get("starting_cash") or 0))[0]
+    pool = set(cfg["tactical"]["watchlist"]) | (set(cfg["options"]["watchlist"]) if opt_ok else set())
     cands = []
-    for sym in set(cfg["tactical"]["watchlist"]) | set(cfg["options"]["watchlist"]):
+    for sym in pool:
         if sym in seen or not md.has(sym):
             continue
         s = signals(md, sym, as_of)

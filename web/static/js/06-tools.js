@@ -294,3 +294,115 @@ async function renderLiveStrip() {
     `<div class="muted" style="font-size:12px">${liveSum.bots[0]?.as_of ? "as of " + esc(liveSum.bots[0].as_of) + " ET" : "waiting for the first check"} · only resets when you reset it</div>`;
 }
 
+
+// ---------------------------------------------------------------- watchlist + screener
+let WL = null, wlTimer = null;
+const fmtUsd = v => !v ? "–" : v >= 1e9 ? `$${(v / 1e9).toFixed(1)}B` : `$${Math.round(v / 1e6)}M`;
+const pc1 = v => v == null ? "–" : pct(v, 1);
+async function wlPost(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || `failed (${r.status})`);
+  return j;
+}
+async function renderWatchlist() {
+  try { WL = await api("/api/watchlist", 1); } catch (e) { $("#wl-active").innerHTML = `<div class="loss">${esc(String(e))}</div>`; return; }
+  const held = new Set(WL.held), cfgSet = new Set(WL.config_list);
+  $("#wl-active").innerHTML = `<div style="font-size:13px;margin-bottom:8px">${WL.active.length} stocks · set by <b>${esc(WL.source)}</b>${WL.applied ? " · " + esc(WL.applied.slice(0, 16).replace("T", " ")) : ""}</div>
+    <div class="wl-chips">${WL.active.map(x => held.has(x)
+      ? `<span class="wl-chip locked${cfgSet.has(x) ? "" : " new"}" title="the bot holds it, so it stays until sold">${esc(x)} <span class="tag">held</span></span>`
+      : `<span class="wl-chip${cfgSet.has(x) ? "" : " new"}">${esc(x)}<button data-wlrm="${esc(x)}" aria-label="Remove ${esc(x)}" title="Remove ${esc(x)}">×</button></span>`).join("")}</div>
+    ${WL.source !== "config.yaml" ? `<div class="muted" style="font-size:12.5px;margin-top:8px">Highlighted = not on config.yaml's list (${esc(WL.config_list.join(", "))}).</div>` : ""}`;
+  const sc = WL.screener, days = {mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday"};
+  $("#wl-sched").innerHTML = !sc.enabled ? "Weekly screen is off (screener.enabled: false)." :
+    `Screens every ${days[String(sc.day).slice(0, 3).toLowerCase()] || sc.day} at ${esc(sc.time)} ET across ${sc.universe.map(u => esc(WL.universes[u] || u)).join(" + ")}` +
+    (WL.scheduled ? "" : " <b>once scheduled checks are turned on</b>") +
+    (sc.auto_apply ? ", and applies its suggestions automatically." : ". Suggestions wait for your approval below.") +
+    (WL.log.length ? `<details style="margin-top:8px"><summary>Change history</summary><div style="margin-top:6px">${WL.log.map(e =>
+      `<div>${esc(e.at.slice(0, 16).replace("T", " "))} · ${esc(e.by)}: ${[...e.added.map(a => "+" + a), ...e.removed.map(d => "−" + d)].map(esc).join(" ") || "reset"}</div>`).join("")}</div></details>` : "");
+  renderScreen();
+  clearTimeout(wlTimer);
+  if (WL.running) wlTimer = setTimeout(() => { if (S.toolsGroup === "watchlist" && S.tab === "tools") renderWatchlist(); }, 4000);
+}
+function renderScreen() {
+  const el = $("#wl-screenbody"), L = WL.latest;
+  $("#wl-screen").disabled = !!WL.running;
+  $("#wl-screen").textContent = WL.running ? "Screening…" : "Run screen now";
+  let banner = "";
+  if (WL.running) {
+    const tail = (WL.running.log || []).filter(x => x.trim() && !x.startsWith("$ ")).slice(-1)[0] || "starting…";
+    banner = `<div style="font-size:14px;margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">
+      <b>Screening now.</b> Downloading a year of prices for every stock takes a few minutes.
+      <div class="muted num" style="font-size:13px;margin-top:4px">${esc(tail)}</div>${L ? `<div class="muted" style="font-size:12.5px;margin-top:4px">The previous screen below will be replaced.</div>` : ""}</div>`;
+    if (!L) { el.innerHTML = banner; return; }
+  }
+  if (!L) { $("#wl-when").textContent = ""; el.innerHTML = `<div class="muted">No screen yet. <b>Run screen now</b> to rank ${WL.screener.universe.map(u => esc(WL.universes[u] || u)).join(" + ")} with the bot's entry rules.</div>`; return; }
+  $("#wl-when").textContent = `${L.date.slice(0, 16).replace("T", " ")} · prices ${L.prices_as_of || "?"}`;
+  const c = L.counts, cur = new Set(WL.active);
+  const badge = {pending: `<span class="sbadge pending">! Waiting for approval</span>`, applied: `<span class="sbadge applied">✓ Applied</span>`,
+    dismissed: `<span class="sbadge">Dismissed</span>`, "no changes": `<span class="sbadge applied">✓ No changes needed</span>`}[L.status] || "";
+  const funnel = `<div class="funnel">${badge}<span><b>${c.scanned}</b> scanned</span><span class="ar">→</span><span><b>${c.with_data}</b> with prices</span>
+    <span class="ar">→</span><span><b>${c.liquid}</b> liquid</span><span class="ar">→</span><span><b>${c.qualified}</b> pass the bot's entry rules</span></div>`;
+  const pending = L.status === "pending";
+  // after the fact, show what was really applied (unticked suggestions appear faded)
+  const done = L.applied || null;
+  const tick = (sym, kind) => pending ? "checked" : `disabled ${!done || (done[kind] || []).includes(sym) ? (L.status === "applied" ? "checked" : "") : ""}`;
+  const addRow = a => `<label><input type="checkbox" data-wladd="${esc(a.symbol)}" ${tick(a.symbol, "adds")}>
+    <span><span class="sy">${esc(a.symbol)}</span> <span class="muted">#${a.rank}</span> ${esc((a.name || "").slice(0, 38))}</span>
+    <span class="dt">3m ${pc1(a.ret_3m)} · 6m ${pc1(a.ret_6m)} · RSI ${Math.round(a.rsi14)} · ${fmtUsd(a.dollar_volume)}/day${a.sector ? " · " + esc(a.sector) : ""}</span></label>`;
+  const dropRow = d => `<label><input type="checkbox" data-wldrop="${esc(d.symbol)}" ${tick(d.symbol, "drops")}>
+    <span class="sy">${esc(d.symbol)}</span><span class="dt">${esc(d.why)}</span></label>`;
+  const swap = (L.adds.length || L.drops.length) ? `<div class="swap">
+      <div><h3>Take off (${L.drops.length})</h3>${L.drops.map(dropRow).join("") || `<div class="muted" style="font-size:13px">Nothing: the list has room.</div>`}</div>
+      <div><h3>Put on (${L.adds.length})</h3>${L.adds.map(addRow).join("")}</div></div>
+    ${pending ? `<div class="rs-row" style="margin-top:6px"><button class="btn primary" id="wl-apply">Apply selected</button><button class="btn" id="wl-dismiss">Dismiss</button>
+      <span class="muted" style="font-size:12.5px" id="wl-balance">Untick anything you'd rather keep or skip.</span></div>` : ""}`
+    : `<div style="font-size:14px">The current list is still among the strongest names; nothing to swap.</div>`;
+  const top = `<details style="margin-top:14px"${pending ? "" : " open"}><summary>Top ${L.top.length} by risk-adjusted momentum</summary>
+    <table class="t" style="margin-top:8px"><thead><tr><th>#</th><th>Stock</th><th class="r">3 months</th><th class="r">6 months</th><th class="r">RSI</th><th class="r">$ traded/day</th><th>Sector</th></tr></thead><tbody>
+    ${L.top.map(r => `<tr class="${cur.has(r.symbol) ? "onlist" : ""}"><td class="num">${r.rank}</td><td><span class="sym">${esc(r.symbol)}</span> <span class="desc">${esc((r.name || "").slice(0, 32))}${cur.has(r.symbol) ? " · on the list" : ""}</span></td>
+      <td class="r num">${pc1(r.ret_3m)}</td><td class="r num">${pc1(r.ret_6m)}</td><td class="r num">${Math.round(r.rsi14)}</td><td class="r num">${fmtUsd(r.dollar_volume)}</td><td class="desc">${esc(r.sector || "")}</td></tr>`).join("")}
+    </tbody></table><div class="muted" style="font-size:12.5px;margin-top:6px">Ranked by 3-month return divided by volatility, so a steady climber outranks a lottery ticket. Every stock here passes the same rules the bot buys on: price above the 50-day average, 50-day above the 200-day, 3-month momentum above the minimum, RSI under 75, plus at least $${(WL.screener.min_price)} a share and ${fmtUsd(WL.screener.min_dollar_volume)} traded a day.</div></details>`;
+  const now = `<details style="margin-top:8px"><summary>How the current list scored</summary><table class="t" style="margin-top:8px"><tbody>
+    ${(L.current_rows || []).map(r => `<tr><td class="sym">${esc(r.symbol)}</td><td class="r num">${pc1(r.ret_3m)}</td>
+      <td class="desc">${(L.held || []).includes(r.symbol) ? "held · " : ""}${r.rank ? `#${r.rank} of ${c.qualified}` : esc((r.why || ["no data"]).join("; "))}</td></tr>`).join("")}</tbody></table></details>`;
+  el.innerHTML = banner + funnel + swap + top + now;
+}
+document.addEventListener("change", e => {
+  if (!e.target.matches("[data-wladd], [data-wldrop]") || !WL) return;
+  const a = $$("[data-wladd]:checked").length, d = $$("[data-wldrop]:checked").length, n = WL.active.length + a - d;
+  $("#wl-balance").innerHTML = a === d ? "Untick anything you'd rather keep or skip."
+    : `<b>The list will go from ${WL.active.length} to ${n} stocks</b> (${a} on, ${d} off).`;
+});
+document.addEventListener("click", async e => {
+  const rm = e.target.closest("[data-wlrm]");
+  if (rm) {
+    try { await wlPost("/api/watchlist/apply", {remove: [rm.dataset.wlrm]}); $("#wl-msg").innerHTML = `<span class="muted">Removed ${esc(rm.dataset.wlrm)}.</span>`; }
+    catch (x) { $("#wl-msg").innerHTML = `<span class="loss">${esc(x.message)}</span>`; }
+    return renderWatchlist();
+  }
+  if (e.target.id === "wl-apply") {
+    const add = $$("[data-wladd]:checked").map(x => x.dataset.wladd), remove = $$("[data-wldrop]:checked").map(x => x.dataset.wldrop);
+    if (!add.length && !remove.length) return;
+    try { await wlPost("/api/watchlist/apply", {add, remove}); } catch (x) { alertBox(x.message); }
+    return renderWatchlist();
+  }
+  if (e.target.id === "wl-dismiss") { await wlPost("/api/watchlist/dismiss"); return renderWatchlist(); }
+});
+function alertBox(msg) { $("#wl-msg").innerHTML = `<span class="loss">${esc(msg)}</span>`; }
+$("#wl-add").onclick = async () => {
+  const v = $("#wl-sym").value.trim().toUpperCase(); if (!v) return;
+  try { await wlPost("/api/watchlist/apply", {add: [v]}); $("#wl-sym").value = ""; $("#wl-msg").innerHTML = `<span class="muted">Added ${esc(v)}. It's bought only if it passes the entry rules at a check.</span>`; }
+  catch (x) { alertBox(x.message); }
+  renderWatchlist();
+};
+$("#wl-sym").addEventListener("keydown", e => { if (e.key === "Enter") $("#wl-add").click(); });
+$("#wl-reset").onclick = async () => {
+  if (!confirm("Go back to config.yaml's watchlist? Stocks the bots hold keep getting managed until they're sold.")) return;
+  await wlPost("/api/watchlist/reset"); $("#wl-msg").innerHTML = `<span class="muted">Back to config.yaml's list.</span>`; renderWatchlist();
+};
+$("#wl-screen").onclick = async () => {
+  const r = await fetch("/api/jobs/screen", {method: "POST"});
+  if (!r.ok) { const j = await r.json().catch(() => ({})); alertBox(j.detail || "couldn't start"); }
+  setTimeout(renderWatchlist, 600);
+};

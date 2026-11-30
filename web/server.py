@@ -934,6 +934,68 @@ class PreferReq(BaseModel):
     name: str | None = Field(default=None, max_length=40)
 
 
+# ---------------------------------------------------------------------------- watchlist + screener
+_SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,9}$")
+
+
+def _syms(xs) -> list[str]:
+    out = []
+    for x in xs or []:
+        x = str(x).strip().upper()
+        if not _SYM.match(x):
+            raise HTTPException(400, f"'{x}' doesn't look like a ticker")
+        out.append(x)
+    return out
+
+
+@app.get("/api/watchlist")
+def watchlist():
+    """The active tactical watchlist, where it came from, the latest screen and its suggestions."""
+    from trader import screener
+    cfg = load_config()
+    st = compute.load_settings()
+    w = st.get("watchlist") or {}
+    s = screener.settings_of(cfg)
+    running = [j for j in jobs_mod.list_jobs() if j["kind"] == "screen" and j["running"]]
+    return {"active": screener.active_watchlist(cfg), "config_list": cfg["tactical"]["watchlist"],
+            "source": w.get("source") or "config.yaml", "applied": w.get("applied"),
+            "held": sorted(screener.held_symbols()), "log": (st.get("watchlist_log") or [])[:12],
+            "latest": screener.latest(), "running": running[0] if running else None,
+            "screener": {k: s[k] for k in ("enabled", "universe", "day", "time", "auto_apply", "max_changes", "min_price",
+                                           "min_dollar_volume")},
+            "universes": {k: v[0] for k, v in screener.UNIVERSES.items()},
+            "scheduled": bool(st.get("schedule_enabled"))}
+
+
+class WatchlistChange(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+@app.post("/api/watchlist/apply")
+def watchlist_apply(req: WatchlistChange):
+    """Approve screen suggestions (or any hand edit): `remove` comes off, `add` goes on. Held stocks stay."""
+    from trader import screener
+    add, rem = _syms(req.add), _syms(req.remove)
+    if not add and not rem:
+        raise HTTPException(400, "nothing to change")
+    held = screener.held_symbols()
+    return {"active": screener.apply(load_config(), add, rem), "kept_held": [r for r in rem if r in held]}
+
+
+@app.post("/api/watchlist/reset")
+def watchlist_reset():
+    from trader import screener
+    return {"active": screener.reset(load_config())}
+
+
+@app.post("/api/watchlist/dismiss")
+def watchlist_dismiss():
+    from trader import screener
+    screener.dismiss()
+    return {"ok": True}
+
+
 @app.post("/api/compute/prefer")
 def compute_prefer(req: PreferReq):
     try:

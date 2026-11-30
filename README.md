@@ -216,6 +216,17 @@ Before the AI reviews any trades, a research step runs:
    is a reason to shrink or skip an entry.
 5. Every opinion is **graded** against the price 5 and 20 trading days later.
 
+**Watchlist screener.** The tactical bot can only buy stocks on its watchlist. Once a week (Sunday 18:00 ET
+when scheduled checks are on, or Tools → Watchlist → Run screen now, or `python -m trader screen`) the
+screener downloads a year of prices for every stock in the chosen indexes (default S&P 500 + Nasdaq-100),
+applies the bot's own entry rules, ranks the ones that pass by 3-month return per unit of volatility, and
+suggests swapping up to 4 weak watchlist names for strong new ones. You approve or untick each change;
+held stocks are never dropped. The approved list lives in `runs/settings.json` and is used by live
+checks, previews, research and forward tests; backtests keep `tactical.watchlist` from config.yaml so they
+can't benefit from a list picked with today's prices. `python -m trader watchlist` shows it;
+`watchlist add/remove TICKER`, `watchlist apply` and `watchlist reset` change it. Research skips the
+options watchlist while no account is allowed to open options.
+
 **News sources.** With a free [Finnhub](https://finnhub.io) key, Finnhub is the main source (company
 news, market news, and a proper earnings calendar with before/after-the-bell timing) and Yahoo only fills
 gaps or covers when Finnhub fails; without a key it's Yahoo alone. Set `data.finnhub.primary: false` to
@@ -554,6 +565,7 @@ trader/
   strategy.py          the algorithm (proposals only)
   llm.py               trade reviewer, prompt, JSON schema, anonymizer
   finnhub.py           Finnhub news + earnings calendar (optional second source, rate-limited)
+  screener.py          weekly watchlist screen (index members from Wikipedia, Yahoo prices)
   compute.py           compute nodes: pairing + key pinning, signed calls, fallback, model lists, status
   risk.py              hard limits
   broker.py            Portfolio, Broker interface, PaperBroker

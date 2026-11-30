@@ -200,6 +200,7 @@
         <button data-group="overview" role="tab">Overview<span class="badge hide" id="nav-running"></span></button>
         <button data-group="backtests" role="tab">Backtests<span class="badge hide" id="nav-bt"></span></button>
         <button data-group="live" role="tab">Live account</button>
+        <button data-group="watchlist" role="tab">Watchlist</button>
         <button data-group="ai" role="tab">AI &amp; compute</button>
         <button data-group="commands" role="tab">Commands</button>
       </div>
@@ -210,6 +211,22 @@
             <div id="runningjobs"></div>
             <details id="recentwrap" style="margin-top:12px"><summary>Recently finished</summary><div id="recentjobs"></div></details>
           </div></div>
+
+        <div class="card" data-group="watchlist"><div class="hd"><h2>Tactical watchlist</h2>
+            <div style="display:flex;gap:8px"><button class="btn primary" id="wl-screen">Run screen now</button><button class="btn" id="wl-reset">Reset to config.yaml</button></div></div>
+          <div class="bd">
+            <p class="muted" style="margin:0 0 12px;font-size:13.5px">The stocks the tactical bot is allowed to buy. Live checks, previews, research and forward tests use this list;
+              backtests keep <code>config.yaml</code>'s list (a list picked with today's prices would let a backtest see the future). Stocks the bots hold are never removed until sold.</p>
+            <div id="wl-active"></div>
+            <div class="rs-row" style="margin-top:12px">
+              <input id="wl-sym" placeholder="Add a ticker, e.g. PLTR" maxlength="10" style="width:200px;text-transform:uppercase" aria-label="Ticker to add">
+              <button class="btn" id="wl-add">Add</button><span id="wl-msg" style="font-size:13px"></span>
+            </div>
+            <div class="muted" id="wl-sched" style="font-size:12.5px;margin-top:10px"></div>
+          </div></div>
+
+        <div class="card" data-group="watchlist"><div class="hd"><h2>Latest screen</h2><span class="muted" id="wl-when" style="font-size:13px"></span></div>
+          <div class="bd" id="wl-screenbody"></div></div>
 
         <div class="card" data-group="commands"><div class="hd"><h2>Commands</h2></div><div class="bd">
           <div class="cmds">

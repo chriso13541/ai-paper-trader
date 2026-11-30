@@ -143,6 +143,7 @@ function setToolsGroup(g) {
   S.toolsGroup = g; store("toolsgroup", g);
   $$("#toolsnav button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.group === g)));
   $$("#toolsbody [data-group]").forEach(el => el.classList.toggle("gone", el.dataset.group !== g));
+  if (g === "watchlist" && typeof renderWatchlist === "function" && S.tab === "tools") renderWatchlist();
 }
 $("#toolsnav").addEventListener("click", e => { const b = e.target.closest("button[data-group]"); if (b) setToolsGroup(b.dataset.group); });
 setToolsGroup(store("toolsgroup") || "overview");
