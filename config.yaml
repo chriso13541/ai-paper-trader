@@ -75,7 +75,13 @@ screener:
   min_dollar_volume: 20000000 # ...or with under $20M traded a day (hard to trade cleanly)
   min_vol: 0.15               # ranking treats volatility as at least 15%/yr, so a nearly flat stock (e.g. pinned
                               # by a pending buyout) can't top the list on a tiny gain
-  auto_apply: false           # true = apply suggestions without asking
+  pinned_vol: 0.06            # reject a stock that has barely moved in 3 months (under 6%/yr volatility):
+                              # its price is pinned, usually by a pending buyout at a fixed price
+  ai_review: true             # the AI reads each top pick's recent news and can veto it (a pending buyout, a
+                              # one-off jump, trouble, too many from one sector). It never adds names.
+  ai_pool: 8                  # how many top new names it reviews; vetoed ones are replaced by the next approved
+  auto_apply: false           # true = apply suggestions without asking (only when the AI review ran; if the
+                              # compute node was unreachable, they wait for you instead)
   # size: 12                  # watchlist size to aim for (default: the current list's size)
   # extra: [PLTR, RKLB]       # always consider these too
   # exclude: [TSLA]           # never suggest these

@@ -350,7 +350,8 @@ function renderScreen() {
   const tick = (sym, kind) => pending ? "checked" : `disabled ${!done || (done[kind] || []).includes(sym) ? (L.status === "applied" ? "checked" : "") : ""}`;
   const addRow = a => `<label><input type="checkbox" data-wladd="${esc(a.symbol)}" ${tick(a.symbol, "adds")}>
     <span><span class="sy">${esc(a.symbol)}</span> <span class="muted">#${a.rank}</span> ${esc((a.name || "").slice(0, 38))}</span>
-    <span class="dt">3m ${pc1(a.ret_3m)} · 6m ${pc1(a.ret_6m)} · RSI ${Math.round(a.rsi14)} · ${fmtUsd(a.dollar_volume)}/day${a.sector ? " · " + esc(a.sector) : ""}</span></label>`;
+    <span class="dt">3m ${pc1(a.ret_3m)} · 6m ${pc1(a.ret_6m)} · RSI ${Math.round(a.rsi14)} · ${fmtUsd(a.dollar_volume)}/day${a.sector ? " · " + esc(a.sector) : ""}</span>
+    ${a.ai ? `<span class="dt ai-ok">✓ AI: ${esc(a.ai.reason)}</span>` : ""}</label>`;
   const dropRow = d => `<label><input type="checkbox" data-wldrop="${esc(d.symbol)}" ${tick(d.symbol, "drops")}>
     <span class="sy">${esc(d.symbol)}</span><span class="dt">${esc(d.why)}</span></label>`;
   const swap = (L.adds.length || L.drops.length) ? `<div class="swap">
@@ -359,6 +360,14 @@ function renderScreen() {
     ${pending ? `<div class="rs-row" style="margin-top:6px"><button class="btn primary" id="wl-apply">Apply selected</button><button class="btn" id="wl-dismiss">Dismiss</button>
       <span class="muted" style="font-size:12.5px" id="wl-balance">Untick anything you'd rather keep or skip.</span></div>` : ""}`
     : `<div style="font-size:14px">The current list is still among the strongest names; nothing to swap.</div>`;
+  const ar = L.ai_review;
+  const aiBox = !ar ? `<div class="muted" style="font-size:12.5px;margin-top:10px">AI review was off for this screen: picks are by the numbers only.</div>`
+    : ar.error ? `<div class="verdict near" style="margin-top:12px"><span class="ic">!</span><span><b>AI review failed:</b> ${esc(ar.error)}.
+        These suggestions are by the numbers only${L.held_back ? ", so they weren't applied automatically" : ""}.</span></div>`
+    : `<div class="ai-sum"><div style="font-size:13.5px"><b>AI review</b> <span class="muted">· ${esc(ar.model)} on ${esc(ar.server || "?")} · ${ar.seconds}s</span>:
+        read the news on the top ${ar.reviewed} new names, approved ${ar.approved}${ar.rejected.length ? `, vetoed ${ar.rejected.length}` : ""}.</div>
+        ${ar.rejected.map(x => `<div class="veto"><span class="ic">✕</span><span><b>${esc(x.symbol)}</b> <span class="muted">#${x.rank}${x.name ? " · " + esc(x.name.slice(0, 32)) : ""}</span><br>${esc(x.reason)}
+          ${Array.isArray(x.headlines) && x.headlines.length ? `<details><summary>headlines it saw</summary>${x.headlines.map(h => `<div class="muted">${esc((h.published || "").slice(0, 10))} · ${esc(h.title || "")}</div>`).join("")}</details>` : ""}</span></div>`).join("")}</div>`;
   const top = `<details style="margin-top:14px"${pending ? "" : " open"}><summary>Top ${L.top.length} by risk-adjusted momentum</summary>
     <table class="t" style="margin-top:8px"><thead><tr><th>#</th><th>Stock</th><th class="r">3 months</th><th class="r">6 months</th><th class="r">RSI</th><th class="r">$ traded/day</th><th>Sector</th></tr></thead><tbody>
     ${L.top.map(r => `<tr class="${cur.has(r.symbol) ? "onlist" : ""}"><td class="num">${r.rank}</td><td><span class="sym">${esc(r.symbol)}</span> <span class="desc">${esc((r.name || "").slice(0, 32))}${cur.has(r.symbol) ? " · on the list" : ""}</span></td>
@@ -367,7 +376,7 @@ function renderScreen() {
   const now = `<details style="margin-top:8px"><summary>How the current list scored</summary><table class="t" style="margin-top:8px"><tbody>
     ${(L.current_rows || []).map(r => `<tr><td class="sym">${esc(r.symbol)}</td><td class="r num">${pc1(r.ret_3m)}</td>
       <td class="desc">${(L.held || []).includes(r.symbol) ? "held · " : ""}${r.rank ? `#${r.rank} of ${c.qualified}` : esc((r.why || ["no data"]).join("; "))}</td></tr>`).join("")}</tbody></table></details>`;
-  el.innerHTML = banner + funnel + swap + top + now;
+  el.innerHTML = banner + funnel + swap + aiBox + top + now;
 }
 document.addEventListener("change", e => {
   if (!e.target.matches("[data-wladd], [data-wldrop]") || !WL) return;

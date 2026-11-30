@@ -196,6 +196,7 @@ def main(argv=None):
     sc.add_argument("--universe", help="comma list of: " + ", ".join(screener.UNIVERSES) + " (default: screener.universe)")
     sc.add_argument("--apply", action="store_true", help="apply the suggested changes right away")
     sc.add_argument("--refresh", action="store_true", help="re-download the index member lists now (normally monthly)")
+    sc.add_argument("--no-ai", action="store_true", help="skip the AI review of the picks (numbers only)")
     wl = sub.add_parser("watchlist", help="show the active tactical watchlist, or add/remove/reset/apply")
     wl.add_argument("action", nargs="?", choices=["show", "add", "remove", "reset", "apply"])
     wl.add_argument("symbols", nargs="*")

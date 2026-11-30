@@ -18,7 +18,7 @@ def cmd_screen(cfg, args):
     if bad:
         raise SystemExit(f"unknown universe {', '.join(bad)} (choose from {', '.join(screener.UNIVERSES)})")
     try:
-        r = screener.run(cfg, refresh_universe=args.refresh, universes=unis)
+        r = screener.run(cfg, refresh_universe=args.refresh, universes=unis, ai=False if args.no_ai else None)
     except RuntimeError as e:
         raise SystemExit(str(e))
     c = r["counts"]
@@ -37,6 +37,13 @@ def cmd_screen(cfg, args):
     for x in r["current_rows"]:
         tag = "held" if x["symbol"] in r["held"] else (f"#{x['rank']}" if x.get("rank") else "fails: " + "; ".join(x.get("why") or ["no data"]))
         print(f"   {x['symbol']:<7}{_pct(x.get('ret_3m'))}  {tag[:90]}")
+    ar = r.get("ai_review")
+    if ar and ar.get("error"):
+        print(f"\n⚠ AI review failed: {ar['error']}\n  The suggestions below are by the numbers only.")
+    elif ar:
+        print(f"\nAI review ({ar['model']} on {ar['server']}, {ar['seconds']}s): {ar['approved']} of {ar['reviewed']} new names approved")
+        for x in ar["rejected"]:
+            print(f"   ✕ {x['symbol']:<7} #{x.get('rank')}: {x['reason'][:150]}")
     if not r["adds"] and not r["drops"]:
         print("\nNo changes suggested: the list is still among the strongest names.")
         return
@@ -45,8 +52,12 @@ def cmd_screen(cfg, args):
         print(f"   - {d['symbol']:<7} {d['why'][:100]}")
     for a in r["adds"]:
         print(f"   + {a['symbol']:<7} #{a['rank']}, 3m {a['ret_3m']:+.1%}, RSI {a['rsi14']:.0f}  {(a.get('name') or '')[:40]}")
+        if a.get("ai"):
+            print(f"             AI: {a['ai']['reason'][:140]}")
     if r["status"] == "applied":
         print("\nApplied automatically (screener.auto_apply).")
+    elif r.get("held_back"):
+        print("\n" + r["held_back"])
     elif args.apply:
         new = screener.apply(cfg, [a["symbol"] for a in r["adds"]], [d["symbol"] for d in r["drops"]], source="you (command line)")
         print(f"\nApplied. Watchlist is now: {', '.join(new)}")

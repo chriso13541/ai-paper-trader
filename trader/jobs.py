@@ -43,7 +43,7 @@ LIVE_WRITERS = {"live", "schedule_on", "research"}
 # Wi-Fi can't leave a live check hanging (and blocking the next one). Each model call already has its
 # own read timeout and deadline; this is the backstop. None = no limit (backtests can take hours).
 MAX_MINUTES = {"check": 5, "news": 5, "preview": 45, "live": 40, "research": 30, "export_all": 15,
-               "schedule_on": 5, "schedule_off": 5, "screen": 20, "backtest": None, "replay": None}
+               "schedule_on": 5, "schedule_off": 5, "screen": 30, "backtest": None, "replay": None}
 
 
 def _limit(kind: str) -> float | None:

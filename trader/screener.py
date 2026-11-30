@@ -3,7 +3,9 @@
 The tactical bot only ever looks at its watchlist. This widens what it can find without making live
 checks slower: once a week (or on demand) it downloads a year of prices for every stock in the chosen
 indexes in one batch, applies the same rules the bot buys on (uptrend, 3-month momentum, RSI), ranks
-the ones that pass by risk-adjusted momentum, and proposes swaps: a few weak names out, strong ones in.
+the ones that pass by risk-adjusted momentum, has the AI read each top pick's news and veto anything
+whose momentum isn't a real trend (a pending buyout, a one-off jump, trouble), and proposes swaps:
+a few weak names out, strong approved ones in.
 
 Nothing changes until you approve it in the dashboard (or `trader screen --apply`), unless you set
 screener.auto_apply. Stocks the bots hold are never dropped. The approved list is stored in
@@ -60,6 +62,9 @@ DEFAULTS = {
     "min_price": 5.0,
     "min_dollar_volume": 20_000_000,   # 20-day average $ traded per day
     "min_vol": 0.15,             # volatility floor for the score (a nearly flat stock can't top the ranking)
+    "pinned_vol": 0.06,          # under this 3-month volatility the price is "pinned" (e.g. a pending buyout): rejected
+    "ai_review": True,           # the AI reads each pick's news and can veto it (never adds names)
+    "ai_pool": 8,                # how many top-ranked new names it reviews (vetoed ones are replaced by the next)
     "auto_apply": False,
     "day": "sun",
     "time": "18:00",
@@ -294,6 +299,9 @@ def evaluate(sym: str, h: pd.Series, vol: pd.Series | None, t: dict, s: dict) ->
         why.append(f"3-month momentum {ret_3m:+.1%} under {t['min_momentum_3m']:.0%}")
     if rsi >= 75:
         why.append(f"RSI {rsi:.0f}: overbought")
+    if vol_3m < float(s.get("pinned_vol") or 0):
+        why.append(f"price pinned: only {vol_3m:.0%} volatility over 3 months, so it's barely moving "
+                   "(typical of a pending buyout at a fixed price): no room to trend")
     row.update(price=round(px, 2), ret_1m=round(ret_1m, 4), ret_3m=round(ret_3m, 4),
                ret_6m=round(ret_6m, 4) if ret_6m is not None else None, rsi14=round(rsi, 1),
                vol_3m=round(vol_3m, 3), dollar_volume=round(dv) if dv else None,
@@ -328,9 +336,105 @@ def held_symbols() -> set[str]:
     return out
 
 
+# =========================================================================== AI review of the picks
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {"reviews": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"ticker": {"type": "string"},
+                       "decision": {"type": "string", "enum": ["approve", "reject"]},
+                       "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                       "reason": {"type": "string", "minLength": 5, "maxLength": 400}},
+        "required": ["ticker", "decision", "confidence", "reason"]}}},
+    "required": ["reviews"],
+}
+
+REVIEW_PROMPT = """You review stocks that a momentum screener wants to ADD to a trading watchlist.
+Every stock below already passed the numbers: uptrend (price above its 50-day average, 50-day above
+the 200-day), positive 3-month momentum, RSI under 75, liquid. A trend-following bot may later buy
+them and hold for weeks while the trend continues. You only see each stock's numbers and recent
+headlines; you are not predicting prices.
+
+Your job is to catch cases where the momentum is NOT a real, continuing trend. REJECT a stock when
+its headlines or numbers show any of these:
+- it is being acquired / taken private / merging at a fixed price (the price is capped at the deal price)
+- the move is one jump from a single event (buyout rumor, FDA decision, earnings gap, index inclusion)
+  rather than a steady trend: e.g. most of the 3-month gain came in the last month with nothing behind it
+- bankruptcy, delisting, going-concern doubts, fraud, SEC or accounting investigations, a halted trading
+- a reverse split, spin-off or special dividend that makes the price history misleading
+- it would be a 3rd or more stock from the same sector already on the watchlist (say which sector)
+APPROVE otherwise. Headlines that say nothing relevant are NOT a reason to reject: no news is fine.
+Don't reject a stock just for being in a boring industry or for valuation.
+
+Return one review per ticker, using the ticker exactly as given. "reason": 1-2 plain sentences citing
+the headline or number you relied on. "confidence": 0-1, how sure you are of the decision."""
+
+
+def _live_model(cfg: dict) -> str:
+    """The live account's model (set in the dashboard), else ai.model."""
+    p = RUNS_DIR / "live.db"
+    if p.exists():
+        try:
+            from .db import DB
+            m = DB(p).get_meta("model")
+            if m:
+                return m
+        except Exception:
+            pass
+    return cfg["ai"]["model"]
+
+
+def ai_review(cfg: dict, cands: list[dict], current_rows: list[dict]) -> dict:
+    """Ask the model to approve or veto each candidate, given its numbers and recent headlines.
+    Returns {"model", "server", "seconds", "reviews": {ticker: {...}}}. Raises on any failure, and the
+    caller treats a failure as "nothing approved automatically"."""
+    from . import compute
+    from .llm import sampling
+    from .research import Sources
+    t0 = time.time()
+    rcfg = cfg.get("research") or {}
+    src = Sources(None, dt.date.today(), int(rcfg.get("news_lookback_days", 7)))
+    items = []
+    for r in cands:
+        news = src.get_news(r["symbol"], 4)
+        items.append({
+            "ticker": r["symbol"], "name": r.get("name") or "", "sector": r.get("sector") or "",
+            "rank": r.get("rank"), "price": r.get("price"),
+            "return_1m": r.get("ret_1m"), "return_3m": r.get("ret_3m"), "return_6m": r.get("ret_6m"),
+            "rsi14": r.get("rsi14"), "volatility_3m_annual": r.get("vol_3m"), "below_52w_high": r.get("pct_from_high"),
+            "headlines": [{k: a.get(k) for k in ("published", "publisher", "title")}
+                          for a in news.get("articles") or []] or "no recent headlines found",
+        })
+    sectors: dict = {}
+    for r in current_rows:
+        sec = r.get("sector") or "unknown"
+        sectors.setdefault(sec, []).append(r["symbol"])
+    user = ("Current watchlist by sector: " + json.dumps(sectors) + "\n\nCandidates to add (best-ranked first):\n"
+            + json.dumps(items, indent=1) + "\n\nReview every candidate.")
+    model = _live_model(cfg)
+    ai = cfg["ai"]
+    body = {"model": model, "think": False, "format": REVIEW_SCHEMA,
+            "messages": [{"role": "system", "content": REVIEW_PROMPT}, {"role": "user", "content": user}],
+            "options": {**sampling(ai, 0.0), "num_ctx": 8192}}
+    msg = compute.chat(body, float(ai.get("timeout_s", 180)), float(ai.get("deadline_s", 600)),
+                       server=ai.get("compute") or compute.preferred("research", cfg), cfg=cfg)
+    if msg.get("_schema_errors"):
+        raise ValueError("the reply didn't match the review format: " + "; ".join(msg["_schema_errors"][:3]))
+    out = json.loads(msg["content"])
+    reviews = {}
+    for rv in out.get("reviews") or []:
+        t = _yahoo_symbol(str(rv.get("ticker", "")))
+        if t:
+            reviews[t] = {"decision": rv["decision"], "confidence": rv.get("confidence"), "reason": rv.get("reason", "")}
+    return {"model": model, "server": msg.get("_server"), "seconds": round(time.time() - t0, 1), "reviews": reviews,
+            "headlines": {i["ticker"]: i["headlines"] for i in items}}
+
+
 # =========================================================================== the screen
-def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None = None) -> dict:
+def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None = None, ai: bool | None = None) -> dict:
     s = settings_of(cfg)
+    if ai is not None:
+        s["ai_review"] = ai
     if universes:
         s["universe"] = [u for u in universes if u in UNIVERSES] or s["universe"]
     t = cfg["tactical"]
@@ -385,6 +489,24 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
     weak = sorted((c for c in current if c not in held and
                    (not (by.get(c) or {}).get("qualifies") or by[c]["rank"] > s["keep_rank"])), key=weakness)
     cands = [r for r in qual if r["symbol"] not in current]
+    review, rejected = None, []
+    if s["ai_review"] and cands:
+        pool = cands[:max(1, int(s["ai_pool"]))]
+        print(f"AI review of the top {len(pool)} new names (reading their news)...", flush=True)
+        try:
+            review = ai_review(cfg, pool, [dict(by.get(c) or {"symbol": c}, sector=(members.get(c) or {}).get("sector", ""))
+                                           for c in current])
+            for r in pool:
+                # fail safe: a stock the AI didn't answer for isn't added
+                r["ai"] = review["reviews"].get(r["symbol"]) or {"decision": "reject", "confidence": None,
+                                                               "reason": "the AI didn't return a review for it"}
+                r["headlines"] = review["headlines"].get(r["symbol"])
+            rejected = [r for r in pool if r["ai"]["decision"] != "approve"]
+            cands = [r for r in pool if r["ai"]["decision"] == "approve"]
+        except Exception as e:
+            review = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+            print(f"  AI review failed ({review['error']}): suggestions are by the numbers only and wait for your approval",
+                  flush=True)
     adds, drops = [], []
     room = max(0, size - len(current))
     for r in cands:
@@ -424,14 +546,24 @@ def run(cfg: dict, refresh_universe: bool = False, universes: list[str] | None =
                   for d in drops],
         "current_rows": [by.get(c) or {"symbol": c} for c in current],
         "top": qual[:30],
+        "ai_review": None if review is None else {
+            k: review.get(k) for k in ("model", "server", "seconds", "error")} | {
+            "reviewed": len(review.get("reviews") or {}), "approved": len(cands) if not review.get("error") else None,
+            "rejected": [{"symbol": r["symbol"], "rank": r.get("rank"), "name": r.get("name"), "sector": r.get("sector"),
+                          "ret_3m": r.get("ret_3m"), **r["ai"], "headlines": r.get("headlines")} for r in rejected]},
         "seconds": round(time.time() - t0, 1),
         "status": "pending" if (adds or drops) else "no changes",
     }
     SCREEN_DIR.mkdir(parents=True, exist_ok=True)
     (SCREEN_DIR / f"screen_{dt.datetime.now():%Y%m%d_%H%M}.json").write_text(json.dumps(out, indent=1))
     LATEST.write_text(json.dumps(out, indent=1))
-    if s["auto_apply"] and (adds or drops):
+    # auto-apply only when the AI review ran cleanly (or is turned off); otherwise leave it for you
+    if s["auto_apply"] and (adds or drops) and not (review or {}).get("error"):
         apply(cfg, adds, [d["symbol"] for d in out["drops"]], source="screener (auto)")
+        out["status"] = "applied"
+    elif s["auto_apply"] and (review or {}).get("error"):
+        out["held_back"] = "Not applied automatically because the AI review failed; approve by hand or rerun."
+        LATEST.write_text(json.dumps(out, indent=1))
     return out
 
 
